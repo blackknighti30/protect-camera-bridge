@@ -312,6 +312,69 @@ module.exports = class OnvifServer {
                         MoveStatus: { PanTilt: this.ptz && this.ptz.moving ? 'MOVING' : 'IDLE', Zoom: this.ptz && this.ptz.moving ? 'MOVING' : 'IDLE' },
                         UtcTime: new Date().toISOString(), Error: ''
                     } }),
+                    GetPresets: (args, callback) => {
+                        if (!this.ptz)
+                            return callback(new Error('PTZ is disabled'));
+
+                        this.ptz.getPresets()
+                            .then(presets => {
+                                callback(null, {
+                                    Preset: presets.map(preset => ({
+                                        attributes: {
+                                            token: preset.token
+                                        },
+                                        Name: preset.name
+                                    }))
+                                });
+                            })
+                            .catch(error => {
+                                this.logger.error(
+                                    `PTZ: GetPresets failed: ${error.message}`
+                                );
+                                callback(error);
+                            });
+                    },
+
+                    GotoPreset: (args, callback) => {
+                        if (!this.ptz)
+                            return callback(new Error('PTZ is disabled'));
+
+                        const presetToken =
+                            args && args.PresetToken !== undefined
+                                ? args.PresetToken
+                                : undefined;
+
+                        const speedValue =
+                            args &&
+                            args.Speed &&
+                            args.Speed.PanTilt
+                                ? this.ptz.speedForVelocity({
+                                    x: Number(
+                                        (
+                                            args.Speed.PanTilt.$ ||
+                                            args.Speed.PanTilt.attributes ||
+						                    args.Speed.PanTilt
+						                ).x || 0
+				                    ),
+				                    y: Number(
+				                    (
+						                args.Speed.PanTilt.$ ||
+						                args.Speed.PanTilt.attributes ||
+						                args.Speed.PanTilt
+					                ).y || 0
+				                ),
+				                z: 0
+			                })
+		                : undefined;
+                        this.ptz.gotoPreset(presetToken, speedValue)
+                            .then(() => callback(null, {}))
+                            .catch(error => {
+                                this.logger.error(
+                                    `PTZ: GotoPreset failed: ${error.message}`
+                                );
+                                callback(error);
+                            });
+                    },
                     ContinuousMove: (args, callback) => {
                         if (!this.ptz) return callback(new Error('PTZ is disabled'));
                         this.ptz.continuousMove(args).then(() => callback(null, {})).catch(error => { this.logger.error(`PTZ: ContinuousMove failed: ${error.message}`); callback(error); });

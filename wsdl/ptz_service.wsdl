@@ -13,6 +13,8 @@
   <xsd:element name="GetCompatibleConfigurations" type="xsd:anyType"/><xsd:element name="GetCompatibleConfigurationsResponse" type="xsd:anyType"/>
   <xsd:element name="GetConfigurationOptions" type="xsd:anyType"/><xsd:element name="GetConfigurationOptionsResponse" type="xsd:anyType"/>
   <xsd:element name="GetStatus" type="xsd:anyType"/><xsd:element name="GetStatusResponse" type="xsd:anyType"/>
+  <xsd:element name="GetPresets" type="xsd:anyType"/><xsd:element name="GetPresetsResponse" type="xsd:anyType"/>
+  <xsd:element name="GotoPreset" type="xsd:anyType"/><xsd:element name="GotoPresetResponse" type="xsd:anyType"/>
   <xsd:element name="ContinuousMove" type="xsd:anyType"/><xsd:element name="ContinuousMoveResponse" type="xsd:anyType"/>
   <xsd:element name="Stop" type="xsd:anyType"/><xsd:element name="StopResponse" type="xsd:anyType"/>
  </xsd:schema></wsdl:types>
@@ -32,6 +34,10 @@
  <wsdl:message name="GetConfigurationOptionsOutput"><wsdl:part name="parameters" element="tns:GetConfigurationOptionsResponse"/></wsdl:message>
  <wsdl:message name="GetStatusInput"><wsdl:part name="parameters" element="tns:GetStatus"/></wsdl:message>
  <wsdl:message name="GetStatusOutput"><wsdl:part name="parameters" element="tns:GetStatusResponse"/></wsdl:message>
+ <wsdl:message name="GetPresetsInput"><wsdl:part name="parameters" element="tns:GetPresets"/></wsdl:message>
+ <wsdl:message name="GetPresetsOutput"><wsdl:part name="parameters" element="tns:GetPresetsResponse"/></wsdl:message>
+ <wsdl:message name="GotoPresetInput"><wsdl:part name="parameters" element="tns:GotoPreset"/></wsdl:message>
+ <wsdl:message name="GotoPresetOutput"><wsdl:part name="parameters" element="tns:GotoPresetResponse"/></wsdl:message>
  <wsdl:message name="ContinuousMoveInput"><wsdl:part name="parameters" element="tns:ContinuousMove"/></wsdl:message>
  <wsdl:message name="ContinuousMoveOutput"><wsdl:part name="parameters" element="tns:ContinuousMoveResponse"/></wsdl:message>
  <wsdl:message name="StopInput"><wsdl:part name="parameters" element="tns:Stop"/></wsdl:message>
@@ -45,6 +51,8 @@
   <wsdl:operation name="GetCompatibleConfigurations"><wsdl:input message="tns:GetCompatibleConfigurationsInput"/><wsdl:output message="tns:GetCompatibleConfigurationsOutput"/></wsdl:operation>
   <wsdl:operation name="GetConfigurationOptions"><wsdl:input message="tns:GetConfigurationOptionsInput"/><wsdl:output message="tns:GetConfigurationOptionsOutput"/></wsdl:operation>
   <wsdl:operation name="GetStatus"><wsdl:input message="tns:GetStatusInput"/><wsdl:output message="tns:GetStatusOutput"/></wsdl:operation>
+  <wsdl:operation name="GetPresets"><wsdl:input message="tns:GetPresetsInput"/><wsdl:output message="tns:GetPresetsOutput"/></wsdl:operation>
+  <wsdl:operation name="GotoPreset"><wsdl:input message="tns:GotoPresetInput"/><wsdl:output message="tns:GotoPresetOutput"/></wsdl:operation>
   <wsdl:operation name="ContinuousMove"><wsdl:input message="tns:ContinuousMoveInput"/><wsdl:output message="tns:ContinuousMoveOutput"/></wsdl:operation>
   <wsdl:operation name="Stop"><wsdl:input message="tns:StopInput"/><wsdl:output message="tns:StopOutput"/></wsdl:operation>
  </wsdl:portType>
@@ -57,6 +65,8 @@
   <wsdl:operation name="GetCompatibleConfigurations"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/GetCompatibleConfigurations"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
   <wsdl:operation name="GetConfigurationOptions"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/GetConfigurationOptions"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
   <wsdl:operation name="GetStatus"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/GetStatus"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
+  <wsdl:operation name="GetPresets"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/GetPresets"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
+  <wsdl:operation name="GotoPreset"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/GotoPreset"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
   <wsdl:operation name="ContinuousMove"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/ContinuousMove"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
   <wsdl:operation name="Stop"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/Stop"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
  </wsdl:binding>

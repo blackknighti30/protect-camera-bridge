@@ -240,6 +240,166 @@ class ReolinkPtz {
         return this.speedForVelocity(velocity);
     }
 
+    async sendApiCommand(cmd, param) {
+        const send = async token => {
+            const payload = [{
+                cmd,
+                action: 0,
+                param
+            }];
+
+            return this.request(
+                `/cgi-bin/api.cgi?cmd=${encodeURIComponent(cmd)}&token=${encodeURIComponent(token)}`,
+                payload
+            );
+        };
+
+        let token = await this.login();
+        let response = await send(token);
+        let result = response && response[0];
+
+        if (this.isExpiredToken(result)) {
+            this.token = null;
+            token = await this.login(true);
+            response = await send(token);
+            result = response && response[0];
+        }
+
+        if (!result || result.code !== 0)
+            throw new Error(`Reolink API command ${cmd} failed`);
+
+        return result.value || {};
+    }
+
+    async updatePreset(id, name, enable) {
+        return this.sendApiCommand('SetPtzPreset', {
+            PtzPreset: {
+                channel: this.config.channel,
+                enable,
+                id,
+                name
+            }
+        });
+    }
+
+    async getPresets() {
+        const value = await this.sendApiCommand('GetPtzPreset', {
+            channel: this.config.channel
+        });
+
+        const presets = Array.isArray(value.PtzPreset)
+            ? value.PtzPreset
+            : [];
+
+        return presets
+            .filter(preset => Number(preset.enable) === 1)
+            .map(preset => ({
+                token: String(preset.id),
+                id: Number(preset.id),
+                name: String(preset.name || `Preset ${Number(preset.id) + 1}`)
+            }));
+    }
+
+    gotoPreset(token, speed) {
+        const id = Number(token);
+
+        if (!Number.isInteger(id) || id < 0)
+            return Promise.reject(new Error(`Invalid preset token: ${token}`));
+
+        const requestedSpeed = Number(speed);
+        const presetSpeed = Number.isFinite(requestedSpeed)
+            ? Math.max(
+                this.config.minSpeed,
+                Math.min(this.config.maxSpeed, Math.round(requestedSpeed))
+            )
+            : this.config.speed;
+
+        return this.enqueue(async () => {
+            const presets = await this.getPresets();
+            const preset = presets.find(item => item.id === id);
+
+            if (!preset)
+                throw new Error(`Preset ${id} does not exist or is not enabled`);
+
+            await this.sendApiCommand('PtzCtrl', {
+                channel: this.config.channel,
+                op: 'ToPos',
+                speed: presetSpeed,
+                id
+            });
+
+            this.moving = false;
+            this.lastPan = 0;
+            this.lastTilt = 0;
+            this.lastZoom = 0;
+
+            this.logger.debug(
+                `PTZ: moved to preset ${id} (${preset.name})`
+            );
+        });
+    }
+
+    async setPreset(name, token) {
+        const presetName = String(name || '').trim();
+
+        if (!presetName)
+            throw new Error('Preset name is required');
+
+        return this.enqueue(async () => {
+            const presets = await this.getPresets();
+
+            let id;
+
+            if (token !== undefined && token !== null && String(token) !== '') {
+                id = Number(token);
+
+                if (!Number.isInteger(id) || id < 0)
+                    throw new Error(`Invalid preset token: ${token}`);
+            } else {
+                const enabledIds = new Set(
+                    presets.map(preset => preset.id)
+                );
+
+                id = 0;
+
+                while (id < 64 && enabledIds.has(id))
+                    id += 1;
+
+                if (id >= 64)
+                    throw new Error('No available preset slots');
+            }
+
+            await this.updatePreset(id, presetName, 1);
+
+            this.logger.debug(
+                `PTZ: saved preset ${id} (${presetName})`
+            );
+
+            return String(id);
+        });
+    }
+
+    async removePreset(token) {
+        const id = Number(token);
+
+        if (!Number.isInteger(id) || id < 0)
+            throw new Error(`Invalid preset token: ${token}`);
+
+        return this.enqueue(async () => {
+            const presets = await this.getPresets();
+            const preset = presets.find(item => item.id === id);
+
+            if (!preset)
+                throw new Error(`Preset ${id} does not exist or is not enabled`);
+
+            await this.updatePreset(id, preset.name, 0);
+
+            this.logger.debug(
+                `PTZ: removed preset ${id} (${preset.name})`
+            );
+        });
+    }
+
     updateMovementState(velocity, op) {
         this.lastPan = velocity.x;
         this.lastTilt = velocity.y;
