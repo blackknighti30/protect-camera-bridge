@@ -10,6 +10,16 @@ const logger = require('simple-node-logger');
 const { getIp4FromMac } = require('./net-tools')
 const ReolinkPtz = require('./reolink-ptz')
 
+process.on('uncaughtException', err => {
+    console.error('UNCAUGHT EXCEPTION:');
+    console.error(err && err.stack ? err.stack : err);
+});
+
+process.on('unhandledRejection', err => {
+    console.error('UNHANDLED REJECTION:');
+    console.error(err && err.stack ? err.stack : err);
+});
+
 Date.prototype.stdTimezoneOffset = function () {
     let jan = new Date(this.getFullYear(), 0, 1);
     let jul = new Date(this.getFullYear(), 6, 1);
@@ -78,48 +88,6 @@ module.exports = class OnvifServer {
             }
         ];
 
-        if (this.config.lowQuality) {
-            this.profiles.push(
-                {
-                    Name: 'SubStream',
-                    attributes: {
-                        token: 'sub_stream'
-                    },
-                    VideoSourceConfiguration: {
-                        Name: 'VideoSource',
-                        UseCount: 2,
-                        attributes: {
-                            token: 'video_src_config_token'
-                        },
-                        SourceToken: 'video_src_token',
-                        Bounds: { attributes: { x: 0, y: 0, width: this.config.highQuality.width, height: this.config.highQuality.height } }
-                    },
-                    VideoEncoderConfiguration: {
-                        attributes: {
-                            token: 'encoder_lq_config_token'
-                        },
-                        Name: 'CardinalLqCameraConfiguration',
-                        UseCount: 1,
-                        Encoding: 'H264',
-                        Resolution: {
-                            Width: this.config.lowQuality.width,
-                            Height: this.config.lowQuality.height
-                        },
-                        Quality: this.config.lowQuality.quality,
-                        RateControl: {
-                            FrameRateLimit: this.config.lowQuality.framerate,
-                            EncodingInterval: 1,
-                            BitrateLimit: this.config.lowQuality.bitrate
-                        },
-                        H264: {
-                            GovLength: this.config.lowQuality.framerate,
-                            H264Profile: 'Main'
-                        },
-                        SessionTimeout: 'PT1000S'
-                    }
-                }
-            );
-        }
 
         if (this.config.ptz && this.config.ptz.enabled === true) {
             this.ptz = new ReolinkPtz(this.logger, this.config.ptz);
@@ -282,52 +250,45 @@ module.exports = class OnvifServer {
                         };
                     },
 
-                    GetDeviceInformation: (args) => {
-                        return {
-                            Manufacturer: 'rtsp-2-onvif',
-                            Model: `${this.config.name}`,
-                            FirmwareVersion: '1.0.0',
-                            SerialNumber: `${this.config.name.replace(' ', '_')}-0000`,
-                            HardwareId: `${this.config.name.replace(' ', '_')}-1001`
-                        };
+GetDeviceInformation: (args) => {
+    return {
+        Manufacturer: 'rtsp-2-onvif',
+        Model: this.config.name,
+        FirmwareVersion: '1.0.0',
+        SerialNumber: `${this.config.name}-0000`,
+        HardwareId: `${this.config.name}-1001`
+    };
+},
+
+GetNetworkInterfaces: (args) => {
+    return {
+        NetworkInterfaces: {
+            attributes: {
+                token: 'eth0'
+            },
+            Enabled: true,
+            Info: {
+                Name: this.config.dev || 'eth0',
+                HwAddress: this.config.mac,
+                MTU: 1500
+            },
+            IPv4: {
+                Enabled: true,
+                Config: {
+                    Manual: {
+                        Address: this.config.hostname,
+                        PrefixLength: 24
                     },
-
-                    GetNetworkInterfaces: () => {
-                        const interfaceName =
-                            this.config.interface ||
-                            this.config.dev ||
-                            'eth0';
-
-                        return {
-                            NetworkInterfaces: [{
-                                attributes: {
-                                    token: interfaceName
-                                },
-                                Enabled: true,
-                                Info: {
-                                    Name: interfaceName,
-                                    HwAddress:
-                                        this.config.mac ||
-                                        '02:00:00:00:00:01',
-                                    MTU: 1500
-                                },
-                                IPv4: {
-                                    Enabled: true,
-                                    Config: {
-                                        Manual: [{
-                                            Address: this.config.hostname,
-                                            PrefixLength: 24
-                                        }],
-                                        DHCP: false
-                                    }
-                                }
-                            }]
-                        };
-                    }
+                    DHCP: false
+                }
+            }
+        }
+    };
+},
 
                 }
             },
-
+            
             PTZService: {
                 PTZ: {
                     GetServiceCapabilities: () => ({ Capabilities: { attributes: { EFlip: false, Reverse: false, GetCompatibleConfigurations: true, MoveStatus: true, StatusPosition: true } } }),
@@ -408,53 +369,6 @@ module.exports = class OnvifServer {
                                 callback(error);
                             });
                     },
-                    SetPreset: (args, callback) => {
-                        if (!this.ptz)
-                            return callback(new Error('PTZ is disabled'));
-
-                        const presetName =
-                            args && args.PresetName !== undefined
-                                ? args.PresetName
-                                : '';
-
-                        const presetToken =
-                            args && args.PresetToken !== undefined
-                                ? args.PresetToken
-                                : undefined;
-
-                        this.ptz.setPreset(presetName, presetToken)
-                            .then(token => {
-                                callback(null, {
-                                    PresetToken: token
-                                });
-                            })
-                            .catch(error => {
-                                this.logger.error(
-                                    `PTZ: SetPreset failed: ${error.message}`
-                                );
-                                callback(error);
-                            });
-                    },
-
-                    RemovePreset: (args, callback) => {
-                        if (!this.ptz)
-                            return callback(new Error('PTZ is disabled'));
-
-                        const presetToken =
-                            args && args.PresetToken !== undefined
-                                ? args.PresetToken
-                                : undefined;
-
-                        this.ptz.removePreset(presetToken)
-                            .then(() => callback(null, {}))
-                            .catch(error => {
-                                this.logger.error(
-                                    `PTZ: RemovePreset failed: ${error.message}`
-                                );
-                                callback(error);
-                            });
-                    },
-
                     ContinuousMove: (args, callback) => {
                         if (!this.ptz) return callback(new Error('PTZ is disabled'));
                         this.ptz.continuousMove(args).then(() => callback(null, {})).catch(error => { this.logger.error(`PTZ: ContinuousMove failed: ${error.message}`); callback(error); });
@@ -484,9 +398,8 @@ module.exports = class OnvifServer {
 
                     GetSnapshotUri: (args) => {
                         let uri = `http://${this.config.hostname}:${this.config.ports.server}/snapshot.png`;
-                        if (args.ProfileToken == 'sub_stream' && this.config.lowQuality && this.config.lowQuality.snapshot)
-                            uri = `http://${this.config.hostname}:${this.config.ports.snapshot}${this.config.lowQuality.snapshot}`;
-                        else if (this.config.highQuality.snapshot)
+
+                        if (this.config.highQuality.snapshot)
                             uri = `http://${this.config.hostname}:${this.config.ports.snapshot}${this.config.highQuality.snapshot}`;
 
                         return {
@@ -500,13 +413,9 @@ module.exports = class OnvifServer {
                     },
 
                     GetStreamUri: (args) => {
-                        let path = this.config.highQuality.rtsp;
-                        if (args.ProfileToken == 'sub_stream' && this.config.lowQuality)
-                            path = this.config.lowQuality.rtsp;
-
                         return {
                             MediaUri: {
-                                Uri: `rtsp://${this.config.hostname}:${this.config.ports.rtsp}${path}`,
+                                Uri: `rtsp://${this.config.hostname}:${this.config.ports.rtsp}${this.config.highQuality.rtsp}`,
                                 InvalidAfterConnect: false,
                                 InvalidAfterReboot: false,
                                 Timeout: 'PT30S'
@@ -526,7 +435,7 @@ module.exports = class OnvifServer {
                 ContinuousPanTiltVelocitySpace: [{ URI: 'http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace', XRange: { Min: -1, Max: 1 }, YRange: { Min: -1, Max: 1 } }],
                 ContinuousZoomVelocitySpace: [{ URI: 'http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace', XRange: { Min: -1, Max: 1 } }]
             },
-            MaximumNumberOfPresets: 64,
+            MaximumNumberOfPresets: 0,
             HomeSupported: false
         };
     }
