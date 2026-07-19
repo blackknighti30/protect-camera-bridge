@@ -290,6 +290,39 @@ module.exports = class OnvifServer {
                             SerialNumber: `${this.config.name.replace(' ', '_')}-0000`,
                             HardwareId: `${this.config.name.replace(' ', '_')}-1001`
                         };
+                    },
+
+                    GetNetworkInterfaces: () => {
+                        const interfaceName =
+                            this.config.interface ||
+                            this.config.dev ||
+                            'eth0';
+
+                        return {
+                            NetworkInterfaces: [{
+                                attributes: {
+                                    token: interfaceName
+                                },
+                                Enabled: true,
+                                Info: {
+                                    Name: interfaceName,
+                                    HwAddress:
+                                        this.config.mac ||
+                                        '02:00:00:00:00:01',
+                                    MTU: 1500
+                                },
+                                IPv4: {
+                                    Enabled: true,
+                                    Config: {
+                                        Manual: [{
+                                            Address: this.config.hostname,
+                                            PrefixLength: 24
+                                        }],
+                                        DHCP: false
+                                    }
+                                }
+                            }]
+                        };
                     }
 
                 }
@@ -375,6 +408,53 @@ module.exports = class OnvifServer {
                                 callback(error);
                             });
                     },
+                    SetPreset: (args, callback) => {
+                        if (!this.ptz)
+                            return callback(new Error('PTZ is disabled'));
+
+                        const presetName =
+                            args && args.PresetName !== undefined
+                                ? args.PresetName
+                                : '';
+
+                        const presetToken =
+                            args && args.PresetToken !== undefined
+                                ? args.PresetToken
+                                : undefined;
+
+                        this.ptz.setPreset(presetName, presetToken)
+                            .then(token => {
+                                callback(null, {
+                                    PresetToken: token
+                                });
+                            })
+                            .catch(error => {
+                                this.logger.error(
+                                    `PTZ: SetPreset failed: ${error.message}`
+                                );
+                                callback(error);
+                            });
+                    },
+
+                    RemovePreset: (args, callback) => {
+                        if (!this.ptz)
+                            return callback(new Error('PTZ is disabled'));
+
+                        const presetToken =
+                            args && args.PresetToken !== undefined
+                                ? args.PresetToken
+                                : undefined;
+
+                        this.ptz.removePreset(presetToken)
+                            .then(() => callback(null, {}))
+                            .catch(error => {
+                                this.logger.error(
+                                    `PTZ: RemovePreset failed: ${error.message}`
+                                );
+                                callback(error);
+                            });
+                    },
+
                     ContinuousMove: (args, callback) => {
                         if (!this.ptz) return callback(new Error('PTZ is disabled'));
                         this.ptz.continuousMove(args).then(() => callback(null, {})).catch(error => { this.logger.error(`PTZ: ContinuousMove failed: ${error.message}`); callback(error); });
@@ -446,7 +526,7 @@ module.exports = class OnvifServer {
                 ContinuousPanTiltVelocitySpace: [{ URI: 'http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace', XRange: { Min: -1, Max: 1 }, YRange: { Min: -1, Max: 1 } }],
                 ContinuousZoomVelocitySpace: [{ URI: 'http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace', XRange: { Min: -1, Max: 1 } }]
             },
-            MaximumNumberOfPresets: 0,
+            MaximumNumberOfPresets: 64,
             HomeSupported: false
         };
     }
