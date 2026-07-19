@@ -1,0 +1,46 @@
+onvif:
+  - name: TrackMixDual
+    dev: ens33
+    interface: rtsp2onvif_2
+
+    target:
+      hostname: 192.168.1.199
+      ports:
+        rtsp: 8554
+      path: /trackmix-wide
+
+    highQuality:
+      rtsp: /trackmix-wide
+      width: 3840
+      height: 2160
+      framerate: 25
+      bitrate: 8000
+      quality: 4
+
+    lowQuality:
+      rtsp: /trackmix-tele
+      width: 1920
+      height: 1080
+      framerate: 20
+      bitrate: 4000
+      quality: 4
+
+    ports:
+      server: 8081
+      rtsp: 10565
+      snapshot: 8080
+
+    uuid: 5a421fcc-a71e-4776-a2f7-4dc6d70d4121
+    mac: 1A:11:B0:62:7E:C4
+
+    ptz:
+      enabled: true
+      host: 192.168.3.153
+      port: 80
+      username: admin
+      password: 'Living_25$@!'
+      channel: 0
+      speed: 16
+      minSpeed: 1
+      maxSpeed: 32
+      timeoutMs: 5000

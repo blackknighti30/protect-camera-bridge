@@ -1,0 +1,37 @@
+onvif:
+  - name: TrackMixWide
+    dev: ens33
+    interface: rtsp2onvif_0
+
+    target:
+      hostname: 192.168.1.199
+      ports:
+        rtsp: 8554
+      path: /trackmix-wide
+
+    highQuality:
+      rtsp: /trackmix-wide
+      width: 3840
+      height: 2160
+      framerate: 25
+      bitrate: 8000
+      quality: 4
+
+    ports:
+      server: 8081
+      rtsp: 8565
+      snapshot: 8080
+
+    uuid: af49897f-0c00-4990-be28-b9cec9c63768
+    mac: 1A:11:B0:F3:DD:93
+    ptz:
+      enabled: true
+      host: 192.168.3.153
+      port: 80
+      username: admin
+      password: 'Living_25$@!'
+      channel: 0
+      speed: 16
+      minSpeed: 1
+      maxSpeed: 32
+      timeoutMs: 5000

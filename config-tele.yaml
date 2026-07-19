@@ -1,0 +1,38 @@
+onvif:
+  - name: TrackMixTele
+    dev: ens33
+    interface: rtsp2onvif_1
+
+    target:
+      hostname: 192.168.1.199
+      ports:
+        rtsp: 8554
+      path: /trackmix-tele
+
+    highQuality:
+      rtsp: /trackmix-tele
+      width: 1920
+      height: 1080
+      framerate: 20
+      bitrate: 4000
+      quality: 4
+
+    ports:
+      server: 9081
+      rtsp: 9565
+      snapshot: 9080
+
+    uuid: db1f25d4-0c51-4e3b-a2ed-ad89db6431a2
+    mac: 1A:11:B0:35:DB:9D
+
+    ptz:
+      enabled: true
+      host: 192.168.3.153
+      port: 80
+      username: admin
+      password: 'Living_25$@!'
+      channel: 0
+      speed: 16
+      minSpeed: 1
+      maxSpeed: 32
+      timeoutMs: 5000
