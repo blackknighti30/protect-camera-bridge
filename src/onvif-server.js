@@ -8,6 +8,7 @@ const fs = require('fs');
 const logger = require('simple-node-logger');
 
 const { getIp4FromMac } = require('./net-tools')
+const ReolinkPtz = require('./reolink-ptz')
 
 Date.prototype.stdTimezoneOffset = function () {
     let jan = new Date(this.getFullYear(), 0, 1);
@@ -120,6 +121,19 @@ module.exports = class OnvifServer {
             );
         }
 
+        if (this.config.ptz && this.config.ptz.enabled === true) {
+            this.ptz = new ReolinkPtz(this.logger, this.config.ptz);
+            this.ptzConfiguration = {
+                attributes: { token: 'ptz_config_token' },
+                Name: 'TrackMixPTZ', UseCount: this.profiles.length,
+                NodeToken: 'ptz_node_token',
+                DefaultContinuousPanTiltVelocitySpace: 'http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace',
+                DefaultContinuousZoomVelocitySpace: 'http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace',
+                DefaultPTZTimeout: 'PT5S'
+            };
+            for (const profile of this.profiles) profile.PTZConfiguration = this.ptzConfiguration;
+        }
+
         this.onvif = {
             DeviceService: {
                 Device: {
@@ -218,6 +232,11 @@ module.exports = class OnvifServer {
                                 Extension: {}
                             };
                         }
+                        if (this.ptz && (args.Category === undefined || args.Category == 'All' || args.Category == 'PTZ')) {
+                            response.Capabilities['PTZ'] = {
+                                XAddr: `http://${this.config.hostname}:${this.config.ports.server}/onvif/ptz_service`
+                            };
+                        }
                         if (args.Category === undefined || args.Category == 'All' || args.Category == 'Media') {
                             response.Capabilities['Media'] = {
                                 XAddr: `http://${this.config.hostname}:${this.config.ports.server}/onvif/media_service`,
@@ -252,11 +271,13 @@ module.exports = class OnvifServer {
                                 {
                                     Namespace: 'http://www.onvif.org/ver10/media/wsdl',
                                     XAddr: `http://${this.config.hostname}:${this.config.ports.server}/onvif/media_service`,
-                                    Version: {
-                                        Major: 2,
-                                        Minor: 5,
-                                    }
-                                }
+                                    Version: { Major: 2, Minor: 5 }
+                                },
+                                ...(this.ptz ? [{
+                                    Namespace: 'http://www.onvif.org/ver20/ptz/wsdl',
+                                    XAddr: `http://${this.config.hostname}:${this.config.ports.server}/onvif/ptz_service`,
+                                    Version: { Major: 2, Minor: 0 }
+                                }] : [])
                             ]
                         };
                     },
@@ -271,6 +292,34 @@ module.exports = class OnvifServer {
                         };
                     }
 
+                }
+            },
+
+            PTZService: {
+                PTZ: {
+                    GetServiceCapabilities: () => ({ Capabilities: { attributes: { EFlip: false, Reverse: false, GetCompatibleConfigurations: true, MoveStatus: true, StatusPosition: true } } }),
+                    GetNodes: () => ({ PTZNode: [this.getPtzNode()] }),
+                    GetNode: () => ({ PTZNode: this.getPtzNode() }),
+                    GetConfigurations: () => ({ PTZConfiguration: [this.ptzConfiguration] }),
+                    GetConfiguration: () => ({ PTZConfiguration: this.ptzConfiguration }),
+                    GetCompatibleConfigurations: () => ({ PTZConfiguration: [this.ptzConfiguration] }),
+                    GetConfigurationOptions: () => ({ PTZConfigurationOptions: this.getPtzConfigurationOptions() }),
+                    GetStatus: () => ({ PTZStatus: {
+                        Position: {
+                            PanTilt: { attributes: { x: this.ptz ? this.ptz.lastPan : 0, y: this.ptz ? this.ptz.lastTilt : 0, space: 'http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace' } },
+                            Zoom: { attributes: { x: this.ptz ? this.ptz.lastZoom : 0, space: 'http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace' } }
+                        },
+                        MoveStatus: { PanTilt: this.ptz && this.ptz.moving ? 'MOVING' : 'IDLE', Zoom: this.ptz && this.ptz.moving ? 'MOVING' : 'IDLE' },
+                        UtcTime: new Date().toISOString(), Error: ''
+                    } }),
+                    ContinuousMove: (args, callback) => {
+                        if (!this.ptz) return callback(new Error('PTZ is disabled'));
+                        this.ptz.continuousMove(args).then(() => callback(null, {})).catch(error => { this.logger.error(`PTZ: ContinuousMove failed: ${error.message}`); callback(error); });
+                    },
+                    Stop: (args, callback) => {
+                        if (!this.ptz) return callback(new Error('PTZ is disabled'));
+                        this.ptz.stop().then(() => callback(null, {})).catch(error => { this.logger.error(`PTZ: Stop failed: ${error.message}`); callback(error); });
+                    }
                 }
             },
 
@@ -326,6 +375,23 @@ module.exports = class OnvifServer {
         };
     }
 
+    getPtzNode() {
+        return {
+            attributes: { token: 'ptz_node_token', FixedHomePosition: false },
+            Name: 'TrackMix PTZ Node',
+            SupportedPTZSpaces: {
+                ContinuousPanTiltVelocitySpace: [{ URI: 'http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace', XRange: { Min: -1, Max: 1 }, YRange: { Min: -1, Max: 1 } }],
+                ContinuousZoomVelocitySpace: [{ URI: 'http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace', XRange: { Min: -1, Max: 1 } }]
+            },
+            MaximumNumberOfPresets: 0,
+            HomeSupported: false
+        };
+    }
+
+    getPtzConfigurationOptions() {
+        return { Spaces: this.getPtzNode().SupportedPTZSpaces, PTZTimeout: { Min: 'PT0S', Max: 'PT60S' } };
+    }
+
     listen(request, response) {
         let action = url.parse(request.url, true).pathname;
         if (action == '/snapshot.png') {
@@ -354,11 +420,15 @@ module.exports = class OnvifServer {
        
 
         this.mediaService = soap.listen(this.server, {
-            path: '/onvif/media_service',
-            services: this.onvif,
-            xml: fs.readFileSync('./wsdl/media_service.wsdl', 'utf8'),
-            forceSoap12Headers: true
+            path: '/onvif/media_service', services: this.onvif,
+            xml: fs.readFileSync('./wsdl/media_service.wsdl', 'utf8'), forceSoap12Headers: true
         });
+        if (this.ptz) {
+            this.ptzService = soap.listen(this.server, {
+                path: '/onvif/ptz_service', services: this.onvif,
+                xml: fs.readFileSync('./wsdl/ptz_service.wsdl', 'utf8'), forceSoap12Headers: true
+            });
+        }
         
     }
 
@@ -371,6 +441,7 @@ module.exports = class OnvifServer {
             console.debug(`SERVER: ${data}`);
             //there is no logger in this context
         };
+        if (this.ptzService) this.ptzService.log = function(type, data, req){ console.debug(`SERVER: ${data}`); };
         // this.deviceService.on('request', (request, methodName) => {
         //     this.logger.debug(`SERVER: ${this.config.name} - DeviceService: ${methodName}`);
         // });

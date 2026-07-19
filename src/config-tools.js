@@ -13,7 +13,7 @@ function readConfig(logger, configFile) {
     } catch (error) {
         if (error.code === 'ENOENT') {
             logger.info(`File not found: ${configFile}`);
-            exit(-1);
+            process.exit(-1);
         }
         throw error;
     }
@@ -23,7 +23,7 @@ function readConfig(logger, configFile) {
         config = YAML.parse(configData);
     } catch (error) {
         logger.info('Failed to read config, invalid yaml syntax.')
-        exit(-1);
+        process.exit(-1);
     }
 
     return config;
@@ -60,7 +60,7 @@ function readAndCheckConfig(logger, configFile) {
         }
 
         if (!getIp4FromMac(logger, onvifConfig.mac)) {
-            const vlanName = `rtsp2onvif_${proxyCounter}`;
+            const vlanName = onvifConfig.interface || `rtsp2onvif_${proxyCounter}`;
 
             logger.info(`NET_CONF: ADD - ${vlanName} MAC: ${onvifConfig.mac}`);
             try {
