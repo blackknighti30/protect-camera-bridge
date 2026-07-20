@@ -17,6 +17,7 @@
   <xsd:element name="GotoPreset" type="xsd:anyType"/><xsd:element name="GotoPresetResponse" type="xsd:anyType"/>
   <xsd:element name="SetPreset" type="xsd:anyType"/><xsd:element name="SetPresetResponse" type="xsd:anyType"/>
   <xsd:element name="RemovePreset" type="xsd:anyType"/><xsd:element name="RemovePresetResponse" type="xsd:anyType"/>
+  <xsd:element name="AbsoluteMove" type="xsd:anyType"/><xsd:element name="AbsoluteMoveResponse" type="xsd:anyType"/>
   <xsd:element name="ContinuousMove" type="xsd:anyType"/><xsd:element name="ContinuousMoveResponse" type="xsd:anyType"/>
   <xsd:element name="Stop" type="xsd:anyType"/><xsd:element name="StopResponse" type="xsd:anyType"/>
  </xsd:schema></wsdl:types>
@@ -44,6 +45,8 @@
  <wsdl:message name="SetPresetOutput"><wsdl:part name="parameters" element="tns:SetPresetResponse"/></wsdl:message>
  <wsdl:message name="RemovePresetInput"><wsdl:part name="parameters" element="tns:RemovePreset"/></wsdl:message>
  <wsdl:message name="RemovePresetOutput"><wsdl:part name="parameters" element="tns:RemovePresetResponse"/></wsdl:message>
+ <wsdl:message name="AbsoluteMoveInput"><wsdl:part name="parameters" element="tns:AbsoluteMove"/></wsdl:message>
+ <wsdl:message name="AbsoluteMoveOutput"><wsdl:part name="parameters" element="tns:AbsoluteMoveResponse"/></wsdl:message>
  <wsdl:message name="ContinuousMoveInput"><wsdl:part name="parameters" element="tns:ContinuousMove"/></wsdl:message>
  <wsdl:message name="ContinuousMoveOutput"><wsdl:part name="parameters" element="tns:ContinuousMoveResponse"/></wsdl:message>
  <wsdl:message name="StopInput"><wsdl:part name="parameters" element="tns:Stop"/></wsdl:message>
@@ -61,6 +64,7 @@
   <wsdl:operation name="GotoPreset"><wsdl:input message="tns:GotoPresetInput"/><wsdl:output message="tns:GotoPresetOutput"/></wsdl:operation>
   <wsdl:operation name="SetPreset"><wsdl:input message="tns:SetPresetInput"/><wsdl:output message="tns:SetPresetOutput"/></wsdl:operation>
   <wsdl:operation name="RemovePreset"><wsdl:input message="tns:RemovePresetInput"/><wsdl:output message="tns:RemovePresetOutput"/></wsdl:operation>
+  <wsdl:operation name="AbsoluteMove"><wsdl:input message="tns:AbsoluteMoveInput"/><wsdl:output message="tns:AbsoluteMoveOutput"/></wsdl:operation>
   <wsdl:operation name="ContinuousMove"><wsdl:input message="tns:ContinuousMoveInput"/><wsdl:output message="tns:ContinuousMoveOutput"/></wsdl:operation>
   <wsdl:operation name="Stop"><wsdl:input message="tns:StopInput"/><wsdl:output message="tns:StopOutput"/></wsdl:operation>
  </wsdl:portType>
@@ -77,6 +81,7 @@
   <wsdl:operation name="GotoPreset"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/GotoPreset"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
   <wsdl:operation name="SetPreset"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/SetPreset"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
   <wsdl:operation name="RemovePreset"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/RemovePreset"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
+  <wsdl:operation name="AbsoluteMove"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/AbsoluteMove"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
   <wsdl:operation name="ContinuousMove"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/ContinuousMove"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
   <wsdl:operation name="Stop"><soap:operation soapAction="http://www.onvif.org/ver20/ptz/wsdl/Stop"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
  </wsdl:binding>

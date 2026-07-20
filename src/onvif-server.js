@@ -298,14 +298,46 @@ GetNetworkInterfaces: (args) => {
                     GetConfiguration: () => ({ PTZConfiguration: this.ptzConfiguration }),
                     GetCompatibleConfigurations: () => ({ PTZConfiguration: [this.ptzConfiguration] }),
                     GetConfigurationOptions: () => ({ PTZConfigurationOptions: this.getPtzConfigurationOptions() }),
-                    GetStatus: () => ({ PTZStatus: {
-                        Position: {
-                            PanTilt: { attributes: { x: this.ptz ? this.ptz.lastPan : 0, y: this.ptz ? this.ptz.lastTilt : 0, space: 'http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace' } },
-                            Zoom: { attributes: { x: this.ptz ? this.ptz.lastZoom : 0, space: 'http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace' } }
-                        },
-                        MoveStatus: { PanTilt: this.ptz && this.ptz.moving ? 'MOVING' : 'IDLE', Zoom: this.ptz && this.ptz.moving ? 'MOVING' : 'IDLE' },
-                        UtcTime: new Date().toISOString(), Error: ''
-                    } }),
+                    GetStatus: (args, callback) => {
+                        if (!this.ptz)
+                            return callback(new Error('PTZ is disabled'));
+
+                        this.ptz.integrateMovement();
+                        const position = {
+                            pan: this.ptz.lastPan,
+                            tilt: this.ptz.lastTilt,
+                            zoom: this.ptz.lastZoom
+                        };
+
+                        const response = {
+                            PTZStatus: {
+                                Position: {
+                                    PanTilt: { attributes: {
+                                        x: position.pan,
+                                        y: position.tilt,
+                                        space: 'http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace'
+                                    } },
+                                    Zoom: { attributes: {
+                                        x: position.zoom,
+                                        space: 'http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace'
+                                    } }
+                                },
+                                MoveStatus: {
+                                    PanTilt: this.ptz.moving ? 'MOVING' : 'IDLE',
+                                    Zoom: this.ptz.moving ? 'MOVING' : 'IDLE'
+                                },
+                                UtcTime: new Date().toISOString(),
+                                Error: ''
+                            }
+                        };
+
+                        this.ptz.captureMappedPreset(position)
+                            .then(() => callback(null, response))
+                            .catch(error => {
+                                this.logger.error(`PTZ: native preset capture failed: ${error.message}`);
+                                callback(null, response);
+                            });
+                    },
                     GetPresets: (args, callback) => {
                         if (!this.ptz)
                             return callback(new Error('PTZ is disabled'));
@@ -369,6 +401,48 @@ GetNetworkInterfaces: (args) => {
                                 callback(error);
                             });
                     },
+                    
+                    AbsoluteMove: (args, callback) => {
+                        if (!this.ptz)
+                            return callback(new Error('PTZ is disabled'));
+
+                        const position = args && args.Position ? args.Position : {};
+                        const panTilt = position.PanTilt || {};
+                        const zoom = position.Zoom || {};
+
+                        const panTiltAttributes =
+                            panTilt.$ ||
+                            panTilt.attributes ||
+                            panTilt;
+
+                        const zoomAttributes =
+                            zoom.$ ||
+                            zoom.attributes ||
+                            zoom;
+
+                        const requestedPosition = {
+                            pan: Number(panTiltAttributes.x || 0),
+                            tilt: Number(panTiltAttributes.y || 0),
+                            zoom: Number(zoomAttributes.x || 0)
+                        };
+
+                        this.logger.debug(
+                            `PTZ: AbsoluteMove requested ` +
+                            `pan=${requestedPosition.pan}, ` +
+                            `tilt=${requestedPosition.tilt}, ` +
+                            `zoom=${requestedPosition.zoom}`
+                        );
+
+                        this.ptz.absoluteMove(requestedPosition)
+                            .then(() => callback(null, {}))
+                            .catch(error => {
+                                this.logger.error(
+                                    `PTZ: AbsoluteMove failed: ${error.message}`
+                                );
+                                callback(error);
+                            });
+                    },
+                    
                     ContinuousMove: (args, callback) => {
                         if (!this.ptz) return callback(new Error('PTZ is disabled'));
                         this.ptz.continuousMove(args).then(() => callback(null, {})).catch(error => { this.logger.error(`PTZ: ContinuousMove failed: ${error.message}`); callback(error); });
@@ -511,8 +585,24 @@ GetNetworkInterfaces: (args) => {
 
             this.logger.debug(`SERVER: ${this.config.name} - Discovery request from ${remote.address}:${remote.port}`);
 
-            xml2js.parseString(message.toString(), { tagNameProcessors: [xml2js['processors'].stripPrefix] }, (err, result) => {
-                let probeUuid = result['Envelope']['Header'][0]['MessageID'][0];
+            xml2js.parseString(message.toString(), {
+                tagNameProcessors: [xml2js.processors.stripPrefix]
+            }, (err, result) => {
+                if (
+                    err ||
+                    !result ||
+                    !result.Envelope ||
+                    !result.Envelope.Header ||
+                    !result.Envelope.Header[0] ||
+                    !result.Envelope.Header[0].MessageID
+                ) {
+                    this.logger.debug(
+                        `SERVER: ${this.config.name} - Ignoring invalid discovery packet from ${remote.address}:${remote.port}`
+                    );
+                    return;
+                }
+
+                let probeUuid = result.Envelope.Header[0].MessageID[0];
                 let probeType = '';
                 try {
                     probeType = result['Envelope']['Body'][0]['Probe'][0]['Types'][0];

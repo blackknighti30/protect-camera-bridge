@@ -1,4 +1,6 @@
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 
 const DEFAULTS = Object.freeze({
     port: 80,
@@ -33,10 +35,32 @@ class ReolinkPtz {
         this.tokenExpiresAt = 0;
 
         // Public state consumed by onvif-server.js.
+        // lastPan/lastTilt/lastZoom represent the estimated current PTZ
+        // position in ONVIF GenericSpace (-1..1).
         this.moving = false;
         this.lastPan = 0;
         this.lastTilt = 0;
         this.lastZoom = 0;
+
+        // Current commanded velocity used by the synthetic position model.
+        this.velocityPan = 0;
+        this.velocityTilt = 0;
+        this.velocityZoom = 0;
+
+        this.lastUpdate = Date.now();
+
+        const presetMapConfig = this.config.presetMap || {};
+        this.presetMapFile = String(presetMapConfig.file || '/data/preset-map.json');
+        this.presetMapFirstId = Number.isInteger(Number(presetMapConfig.firstId))
+            ? Number(presetMapConfig.firstId) : 48;
+        this.presetMapLastId = Number.isInteger(Number(presetMapConfig.lastId))
+            ? Number(presetMapConfig.lastId) : 63;
+        this.presetMapCaptureTolerance = Number.isFinite(Number(presetMapConfig.captureTolerance))
+            ? Number(presetMapConfig.captureTolerance) : 0.01;
+        this.presetMapRecallTolerance = Number.isFinite(Number(presetMapConfig.recallTolerance))
+            ? Number(presetMapConfig.recallTolerance) : 0.03;
+        this.presetMap = this.loadPresetMap();
+        this.captureArmed = false;
 
         // Serialize CGI operations to avoid overlapping Login/PtzCtrl requests.
         this.commandQueue = Promise.resolve();
@@ -400,11 +424,234 @@ class ReolinkPtz {
         });
     }
 
+    loadPresetMap() {
+        try {
+            if (!fs.existsSync(this.presetMapFile))
+                return [];
+
+            const parsed = JSON.parse(fs.readFileSync(this.presetMapFile, 'utf8'));
+            if (!Array.isArray(parsed))
+                throw new Error('mapping root must be an array');
+
+            return parsed
+                .filter(item => item && Number.isInteger(Number(item.id)) &&
+                    Number.isFinite(Number(item.pan)) &&
+                    Number.isFinite(Number(item.tilt)) &&
+                    Number.isFinite(Number(item.zoom)))
+                .map(item => ({
+                    id: Number(item.id),
+                    pan: Number(item.pan),
+                    tilt: Number(item.tilt),
+                    zoom: Number(item.zoom),
+                    name: String(item.name || `UniFi Bridge ${Number(item.id)}`)
+                }));
+        } catch (error) {
+            this.logger.error(`PTZ: unable to load preset map ${this.presetMapFile}: ${error.message}`);
+            return [];
+        }
+    }
+
+savePresetMap() {
+    fs.mkdirSync(path.dirname(this.presetMapFile), {
+        recursive: true
+    });
+
+    fs.writeFileSync(
+        this.presetMapFile,
+        JSON.stringify(this.presetMap, null, 2) + "\n",
+        "utf8"
+    );
+}
+
+    presetDistance(left, right) {
+        const dp = Number(left.pan) - Number(right.pan);
+        const dt = Number(left.tilt) - Number(right.tilt);
+        const dz = Number(left.zoom) - Number(right.zoom);
+        return Math.sqrt(dp * dp + dt * dt + dz * dz);
+    }
+
+    findMappedPreset(target) {
+        let nearest = null;
+        for (const entry of this.presetMap) {
+            const distance = this.presetDistance(entry, target);
+            if (!nearest || distance < nearest.distance)
+                nearest = { entry, distance };
+        }
+        return nearest;
+    }
+
+    captureMappedPreset(target) {
+        const requested = this.normalizeAbsoluteTarget(target);
+        if (!this.captureArmed)
+            return Promise.resolve(null);
+
+        return this.enqueue(async () => {
+            if (!this.captureArmed)
+                return null;
+
+            const nearest = this.findMappedPreset(requested);
+            if (nearest && nearest.distance <= this.presetMapCaptureTolerance) {
+                this.captureArmed = false;
+                this.logger.debug(`PTZ: position already mapped to native preset ${nearest.entry.id}`);
+                return nearest.entry;
+            }
+
+            const presets = await this.getPresets();
+            const enabledIds = new Set(presets.map(item => item.id));
+            let id = null;
+            for (let candidate = this.presetMapFirstId; candidate <= this.presetMapLastId; candidate += 1) {
+                if (!enabledIds.has(candidate)) {
+                    id = candidate;
+                    break;
+                }
+            }
+
+            if (id === null)
+                throw new Error(`No free native preset slots in reserved range ${this.presetMapFirstId}-${this.presetMapLastId}`);
+
+            const name = `UniFi Bridge ${id}`;
+            await this.updatePreset(id, name, 1);
+
+            const entry = { id, pan: requested.pan, tilt: requested.tilt, zoom: requested.zoom, name };
+            this.presetMap.push(entry);
+            this.savePresetMap();
+            this.captureArmed = false;
+
+            this.logger.debug(
+                `PTZ: captured UniFi position as native preset ${id} ` +
+                `pan=${entry.pan.toFixed(4)}, tilt=${entry.tilt.toFixed(4)}, zoom=${entry.zoom.toFixed(4)}`
+            );
+            return entry;
+        });
+    }
+
+    clamp(value) {
+        return Math.max(-1, Math.min(1, value));
+    }
+
+    integrateMovement() {
+        const now = Date.now();
+
+        if (!this.moving) {
+            this.lastUpdate = now;
+            return;
+        }
+
+        const elapsed = Math.max(0, (now - this.lastUpdate) / 1000);
+
+        // Calibration constant: estimated GenericSpace units per second
+        // at a full-scale ONVIF velocity.
+        const rate = 0.20;
+
+        this.lastPan = this.clamp(
+            this.lastPan + this.velocityPan * elapsed * rate
+        );
+
+        this.lastTilt = this.clamp(
+            this.lastTilt + this.velocityTilt * elapsed * rate
+        );
+
+        this.lastZoom = this.clamp(
+            this.lastZoom + this.velocityZoom * elapsed * rate
+        );
+
+        this.lastUpdate = now;
+    }
+
     updateMovementState(velocity, op) {
-        this.lastPan = velocity.x;
-        this.lastTilt = velocity.y;
-        this.lastZoom = velocity.z;
+        this.integrateMovement();
+
+        this.velocityPan = velocity.x;
+        this.velocityTilt = velocity.y;
+        this.velocityZoom = velocity.z;
+
         this.moving = op !== OPERATION.STOP;
+        this.lastUpdate = Date.now();
+    }
+
+
+    sleep(milliseconds) {
+        return new Promise(resolve => setTimeout(resolve, milliseconds));
+    }
+
+    normalizeAbsoluteTarget(target) {
+        const normalized = {
+            pan: Number(target && target.pan),
+            tilt: Number(target && target.tilt),
+            zoom: Number(target && target.zoom)
+        };
+
+        for (const key of ['pan', 'tilt', 'zoom']) {
+            if (!Number.isFinite(normalized[key]))
+                normalized[key] = 0;
+
+            normalized[key] = this.clamp(normalized[key]);
+        }
+
+        return normalized;
+    }
+
+    async runTimedCommand(op, speed, durationMs, velocity) {
+        if (!Number.isFinite(durationMs) || durationMs <= 0)
+            return;
+
+        await this.sendCommand(op, speed);
+        this.updateMovementState(velocity, op);
+
+        try {
+            await this.sleep(durationMs);
+            this.integrateMovement();
+        } finally {
+            await this.sendCommand(OPERATION.STOP);
+            this.integrateMovement();
+
+            this.moving = false;
+            this.velocityPan = 0;
+            this.velocityTilt = 0;
+            this.velocityZoom = 0;
+            this.lastUpdate = Date.now();
+        }
+    }
+
+    absoluteMove(target) {
+        const requested = this.normalizeAbsoluteTarget(target);
+
+        return this.enqueue(async () => {
+            const nearest = this.findMappedPreset(requested);
+            if (!nearest || nearest.distance > this.presetMapRecallTolerance) {
+                throw new Error(
+                    `No native preset mapping for requested position ` +
+                    `pan=${requested.pan.toFixed(4)}, tilt=${requested.tilt.toFixed(4)}, zoom=${requested.zoom.toFixed(4)}`
+                );
+            }
+
+            const presets = await this.getPresets();
+            const nativePreset = presets.find(item => item.id === nearest.entry.id);
+            if (!nativePreset)
+                throw new Error(`Mapped native preset ${nearest.entry.id} is missing or disabled`);
+
+            await this.sendApiCommand('PtzCtrl', {
+                channel: this.config.channel,
+                op: 'ToPos',
+                speed: this.config.speed,
+                id: nearest.entry.id
+            });
+
+            this.lastPan = nearest.entry.pan;
+            this.lastTilt = nearest.entry.tilt;
+            this.lastZoom = nearest.entry.zoom;
+            this.moving = false;
+            this.velocityPan = 0;
+            this.velocityTilt = 0;
+            this.velocityZoom = 0;
+            this.lastUpdate = Date.now();
+            this.captureArmed = false;
+
+            this.logger.debug(
+                `PTZ: AbsoluteMove mapped to native preset ${nearest.entry.id} ` +
+                `(distance=${nearest.distance.toFixed(6)})`
+            );
+        });
     }
 
     continuousMove(args) {
@@ -420,11 +667,18 @@ class ReolinkPtz {
 
     stop() {
         return this.enqueue(async () => {
+            const hadMovement = this.moving;
             await this.sendCommand(OPERATION.STOP);
+
+            this.integrateMovement();
             this.moving = false;
-            this.lastPan = 0;
-            this.lastTilt = 0;
-            this.lastZoom = 0;
+            this.velocityPan = 0;
+            this.velocityTilt = 0;
+            this.velocityZoom = 0;
+            this.lastUpdate = Date.now();
+
+            if (hadMovement)
+                this.captureArmed = true;
         });
     }
 }

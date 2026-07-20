@@ -1,0 +1,633 @@
+const http = require('http');
+
+const DEFAULTS = Object.freeze({
+    port: 80,
+    channel: 0,
+    speed: 16,
+    minSpeed: 1,
+    maxSpeed: 32,
+    timeoutMs: 5000
+});
+
+const OPERATION = Object.freeze({
+    STOP: 'Stop',
+    UP: 'Up',
+    DOWN: 'Down',
+    LEFT: 'Left',
+    RIGHT: 'Right',
+    LEFT_UP: 'LeftUp',
+    LEFT_DOWN: 'LeftDown',
+    RIGHT_UP: 'RightUp',
+    RIGHT_DOWN: 'RightDown',
+    ZOOM_IN: 'ZoomInc',
+    ZOOM_OUT: 'ZoomDec'
+});
+
+class ReolinkPtz {
+    constructor(logger, config) {
+        this.logger = logger;
+        this.config = { ...DEFAULTS, ...(config || {}) };
+        this.validateConfig();
+
+        this.token = null;
+        this.tokenExpiresAt = 0;
+
+        // Public state consumed by onvif-server.js.
+        // lastPan/lastTilt/lastZoom represent the estimated current PTZ
+        // position in ONVIF GenericSpace (-1..1).
+        this.moving = false;
+        this.lastPan = 0;
+        this.lastTilt = 0;
+        this.lastZoom = 0;
+
+        // Current commanded velocity used by the synthetic position model.
+        this.velocityPan = 0;
+        this.velocityTilt = 0;
+        this.velocityZoom = 0;
+
+        this.lastUpdate = Date.now();
+
+        // Serialize CGI operations to avoid overlapping Login/PtzCtrl requests.
+        this.commandQueue = Promise.resolve();
+    }
+
+    validateConfig() {
+        const required = ['host', 'username', 'password'];
+        const missing = required.filter(key => this.config[key] === undefined || this.config[key] === null || this.config[key] === '');
+        if (missing.length > 0)
+            throw new Error(`PTZ configuration missing required field(s): ${missing.join(', ')}`);
+
+        for (const key of ['port', 'channel', 'speed', 'minSpeed', 'maxSpeed', 'timeoutMs']) {
+            const value = Number(this.config[key]);
+            if (!Number.isFinite(value)) throw new Error(`PTZ configuration field ${key} must be numeric`);
+            this.config[key] = value;
+        }
+
+        if (this.config.port < 1 || this.config.port > 65535)
+            throw new Error('PTZ configuration field port must be between 1 and 65535');
+        if (this.config.channel < 0)
+            throw new Error('PTZ configuration field channel must be zero or greater');
+        if (this.config.minSpeed < 1 || this.config.maxSpeed < this.config.minSpeed)
+            throw new Error('PTZ speed range is invalid');
+        if (this.config.speed < this.config.minSpeed || this.config.speed > this.config.maxSpeed)
+            throw new Error('PTZ default speed must be within minSpeed and maxSpeed');
+        if (this.config.timeoutMs < 1)
+            throw new Error('PTZ timeoutMs must be greater than zero');
+    }
+
+    enqueue(operation) {
+        const result = this.commandQueue.then(operation, operation);
+        this.commandQueue = result.catch(() => undefined);
+        return result;
+    }
+
+    request(path, body) {
+        const payload = body ? JSON.stringify(body) : '';
+        const options = {
+            hostname: this.config.host,
+            port: this.config.port,
+            path,
+            method: body ? 'POST' : 'GET',
+            headers: body ? {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payload)
+            } : {}
+        };
+
+        return new Promise((resolve, reject) => {
+            const req = http.request(options, res => {
+                let data = '';
+                res.setEncoding('utf8');
+                res.on('data', chunk => data += chunk);
+                res.on('end', () => {
+                    if (res.statusCode < 200 || res.statusCode >= 300)
+                        return reject(new Error(`Reolink HTTP ${res.statusCode}`));
+
+                    try {
+                        resolve(JSON.parse(data));
+                    } catch (error) {
+                        reject(new Error(`Invalid Reolink JSON: ${error.message}`));
+                    }
+                });
+            });
+
+            req.setTimeout(this.config.timeoutMs, () => req.destroy(new Error('Reolink request timed out')));
+            req.on('error', reject);
+            if (body) req.write(payload);
+            req.end();
+        });
+    }
+
+    async login(force = false) {
+        const now = Date.now();
+        if (!force && this.token && now < this.tokenExpiresAt - 30000) return this.token;
+
+        const response = await this.request('/cgi-bin/api.cgi?cmd=Login', [{
+            cmd: 'Login',
+            action: 0,
+            param: {
+                User: {
+                    userName: this.config.username,
+                    password: this.config.password
+                }
+            }
+        }]);
+
+        const result = response && response[0];
+        if (!result || result.code !== 0 || !result.value || !result.value.Token)
+            throw new Error('Reolink login failed');
+
+        this.token = result.value.Token.name;
+        this.tokenExpiresAt = now + Number(result.value.Token.leaseTime || 3600) * 1000;
+        return this.token;
+    }
+
+    isExpiredToken(result) {
+        return Boolean(result && result.code === 1 && result.error && result.error.rspCode === -6);
+    }
+
+    async sendCommand(op, speed) {
+        let token = await this.login();
+        const payload = [{
+            cmd: 'PtzCtrl',
+            action: 0,
+            param: {
+                channel: this.config.channel,
+                op,
+                ...(speed === undefined ? {} : { speed })
+            }
+        }];
+
+        const send = currentToken => this.request(
+            `/cgi-bin/api.cgi?cmd=PtzCtrl&token=${encodeURIComponent(currentToken)}`,
+            payload
+        );
+
+        let response = await send(token);
+        let result = response && response[0];
+
+        if (this.isExpiredToken(result)) {
+            this.token = null;
+            token = await this.login(true);
+            response = await send(token);
+            result = response && response[0];
+        }
+
+        if (!result || result.code !== 0)
+            throw new Error(`Reolink PTZ command ${op} failed`);
+
+        this.logger.debug(`PTZ: Reolink command ${op} accepted`);
+    }
+
+    // Backward-compatible name used by earlier patches or local code.
+    command(op, speed) {
+        return this.sendCommand(op, speed);
+    }
+
+    parseVelocity(args) {
+        const velocity = (args && args.Velocity) || {};
+        const panTilt = velocity.PanTilt || {};
+        const zoom = velocity.Zoom || {};
+        const panTiltAttributes = panTilt.$ || panTilt.attributes || panTilt;
+        const zoomAttributes = zoom.$ || zoom.attributes || zoom;
+
+        return {
+            x: Number(panTiltAttributes.x || 0),
+            y: Number(panTiltAttributes.y || 0),
+            z: Number(zoomAttributes.x || 0)
+        };
+    }
+
+    // Backward-compatible alias.
+    velocity(args) {
+        return this.parseVelocity(args);
+    }
+
+    operationForVelocity(velocity) {
+        const epsilon = 0.01;
+
+        if (Math.abs(velocity.z) > epsilon)
+            return velocity.z > 0 ? OPERATION.ZOOM_IN : OPERATION.ZOOM_OUT;
+
+        if (Math.abs(velocity.x) <= epsilon && Math.abs(velocity.y) <= epsilon)
+            return OPERATION.STOP;
+
+        if (Math.abs(velocity.x) > epsilon && Math.abs(velocity.y) > epsilon) {
+            if (velocity.x > 0 && velocity.y > 0) return OPERATION.RIGHT_UP;
+            if (velocity.x > 0 && velocity.y < 0) return OPERATION.RIGHT_DOWN;
+            if (velocity.x < 0 && velocity.y > 0) return OPERATION.LEFT_UP;
+            return OPERATION.LEFT_DOWN;
+        }
+
+        if (Math.abs(velocity.x) > epsilon)
+            return velocity.x > 0 ? OPERATION.RIGHT : OPERATION.LEFT;
+
+        return velocity.y > 0 ? OPERATION.UP : OPERATION.DOWN;
+    }
+
+    // Backward-compatible alias.
+    operation(velocity) {
+        return this.operationForVelocity(velocity);
+    }
+
+    speedForVelocity(velocity) {
+        const magnitude = Math.max(
+            Math.abs(velocity.x),
+            Math.abs(velocity.y),
+            Math.abs(velocity.z)
+        );
+
+        if (!Number.isFinite(magnitude) || magnitude <= 0) return this.config.speed;
+        return Math.max(
+            this.config.minSpeed,
+            Math.min(this.config.maxSpeed, Math.round(magnitude * this.config.maxSpeed))
+        );
+    }
+
+    // Backward-compatible alias.
+    speed(velocity) {
+        return this.speedForVelocity(velocity);
+    }
+
+    async sendApiCommand(cmd, param) {
+        const send = async token => {
+            const payload = [{
+                cmd,
+                action: 0,
+                param
+            }];
+
+            return this.request(
+                `/cgi-bin/api.cgi?cmd=${encodeURIComponent(cmd)}&token=${encodeURIComponent(token)}`,
+                payload
+            );
+        };
+
+        let token = await this.login();
+        let response = await send(token);
+        let result = response && response[0];
+
+        if (this.isExpiredToken(result)) {
+            this.token = null;
+            token = await this.login(true);
+            response = await send(token);
+            result = response && response[0];
+        }
+
+        if (!result || result.code !== 0)
+            throw new Error(`Reolink API command ${cmd} failed`);
+
+        return result.value || {};
+    }
+
+    async updatePreset(id, name, enable) {
+        return this.sendApiCommand('SetPtzPreset', {
+            PtzPreset: {
+                channel: this.config.channel,
+                enable,
+                id,
+                name
+            }
+        });
+    }
+
+    async getPresets() {
+        const value = await this.sendApiCommand('GetPtzPreset', {
+            channel: this.config.channel
+        });
+
+        const presets = Array.isArray(value.PtzPreset)
+            ? value.PtzPreset
+            : [];
+
+        return presets
+            .filter(preset => Number(preset.enable) === 1)
+            .map(preset => ({
+                token: String(preset.id),
+                id: Number(preset.id),
+                name: String(preset.name || `Preset ${Number(preset.id) + 1}`)
+            }));
+    }
+
+    gotoPreset(token, speed) {
+        const id = Number(token);
+
+        if (!Number.isInteger(id) || id < 0)
+            return Promise.reject(new Error(`Invalid preset token: ${token}`));
+
+        const requestedSpeed = Number(speed);
+        const presetSpeed = Number.isFinite(requestedSpeed)
+            ? Math.max(
+                this.config.minSpeed,
+                Math.min(this.config.maxSpeed, Math.round(requestedSpeed))
+            )
+            : this.config.speed;
+
+        return this.enqueue(async () => {
+            const presets = await this.getPresets();
+            const preset = presets.find(item => item.id === id);
+
+            if (!preset)
+                throw new Error(`Preset ${id} does not exist or is not enabled`);
+
+            await this.sendApiCommand('PtzCtrl', {
+                channel: this.config.channel,
+                op: 'ToPos',
+                speed: presetSpeed,
+                id
+            });
+
+            this.moving = false;
+            this.lastPan = 0;
+            this.lastTilt = 0;
+            this.lastZoom = 0;
+
+            this.logger.debug(
+                `PTZ: moved to preset ${id} (${preset.name})`
+            );
+        });
+    }
+
+    async setPreset(name, token) {
+        const presetName = String(name || '').trim();
+
+        if (!presetName)
+            throw new Error('Preset name is required');
+
+        return this.enqueue(async () => {
+            const presets = await this.getPresets();
+
+            let id;
+
+            if (token !== undefined && token !== null && String(token) !== '') {
+                id = Number(token);
+
+                if (!Number.isInteger(id) || id < 0)
+                    throw new Error(`Invalid preset token: ${token}`);
+            } else {
+                const enabledIds = new Set(
+                    presets.map(preset => preset.id)
+                );
+
+                id = 0;
+
+                while (id < 64 && enabledIds.has(id))
+                    id += 1;
+
+                if (id >= 64)
+                    throw new Error('No available preset slots');
+            }
+
+            await this.updatePreset(id, presetName, 1);
+
+            this.logger.debug(
+                `PTZ: saved preset ${id} (${presetName})`
+            );
+
+            return String(id);
+        });
+    }
+
+    async removePreset(token) {
+        const id = Number(token);
+
+        if (!Number.isInteger(id) || id < 0)
+            throw new Error(`Invalid preset token: ${token}`);
+
+        return this.enqueue(async () => {
+            const presets = await this.getPresets();
+            const preset = presets.find(item => item.id === id);
+
+            if (!preset)
+                throw new Error(`Preset ${id} does not exist or is not enabled`);
+
+            await this.updatePreset(id, preset.name, 0);
+
+            this.logger.debug(
+                `PTZ: removed preset ${id} (${preset.name})`
+            );
+        });
+    }
+
+    clamp(value) {
+        return Math.max(-1, Math.min(1, value));
+    }
+
+    integrateMovement() {
+        const now = Date.now();
+
+        if (!this.moving) {
+            this.lastUpdate = now;
+            return;
+        }
+
+        const elapsed = Math.max(0, (now - this.lastUpdate) / 1000);
+
+        // Calibration constant: estimated GenericSpace units per second
+        // at a full-scale ONVIF velocity.
+        const rate = 0.20;
+
+        this.lastPan = this.clamp(
+            this.lastPan + this.velocityPan * elapsed * rate
+        );
+
+        this.lastTilt = this.clamp(
+            this.lastTilt + this.velocityTilt * elapsed * rate
+        );
+
+        this.lastZoom = this.clamp(
+            this.lastZoom + this.velocityZoom * elapsed * rate
+        );
+
+        this.lastUpdate = now;
+    }
+
+    updateMovementState(velocity, op) {
+        this.integrateMovement();
+
+        this.velocityPan = velocity.x;
+        this.velocityTilt = velocity.y;
+        this.velocityZoom = velocity.z;
+
+        this.moving = op !== OPERATION.STOP;
+        this.lastUpdate = Date.now();
+    }
+
+
+    sleep(milliseconds) {
+        return new Promise(resolve => setTimeout(resolve, milliseconds));
+    }
+
+    normalizeAbsoluteTarget(target) {
+        const normalized = {
+            pan: Number(target && target.pan),
+            tilt: Number(target && target.tilt),
+            zoom: Number(target && target.zoom)
+        };
+
+        for (const key of ['pan', 'tilt', 'zoom']) {
+            if (!Number.isFinite(normalized[key]))
+                normalized[key] = 0;
+
+            normalized[key] = this.clamp(normalized[key]);
+        }
+
+        return normalized;
+    }
+
+    async runTimedCommand(op, speed, durationMs, velocity) {
+        if (!Number.isFinite(durationMs) || durationMs <= 0)
+            return;
+
+        await this.sendCommand(op, speed);
+        this.updateMovementState(velocity, op);
+
+        try {
+            await this.sleep(durationMs);
+            this.integrateMovement();
+        } finally {
+            await this.sendCommand(OPERATION.STOP);
+            this.integrateMovement();
+
+            this.moving = false;
+            this.velocityPan = 0;
+            this.velocityTilt = 0;
+            this.velocityZoom = 0;
+            this.lastUpdate = Date.now();
+        }
+    }
+
+    absoluteMove(target) {
+        const requested = this.normalizeAbsoluteTarget(target);
+
+        return this.enqueue(async () => {
+            this.integrateMovement();
+
+            const epsilon = 0.005;
+            const rate = 0.20;
+            const fullVelocity = 1.0;
+
+            const start = {
+                pan: this.lastPan,
+                tilt: this.lastTilt,
+                zoom: this.lastZoom
+            };
+
+            let deltaPan = requested.pan - start.pan;
+            let deltaTilt = requested.tilt - start.tilt;
+            let deltaZoom = requested.zoom - start.zoom;
+
+            this.logger.debug(
+                `PTZ: AbsoluteMove starting ` +
+                `from pan=${start.pan.toFixed(4)}, tilt=${start.tilt.toFixed(4)}, zoom=${start.zoom.toFixed(4)} ` +
+                `to pan=${requested.pan.toFixed(4)}, tilt=${requested.tilt.toFixed(4)}, zoom=${requested.zoom.toFixed(4)}`
+            );
+
+            while (Math.abs(deltaPan) > epsilon || Math.abs(deltaTilt) > epsilon) {
+                const remainingPan = Math.abs(deltaPan);
+                const remainingTilt = Math.abs(deltaTilt);
+
+                const stepPan = remainingPan > epsilon;
+                const stepTilt = remainingTilt > epsilon;
+
+                const velocity = {
+                    x: stepPan ? Math.sign(deltaPan) * fullVelocity : 0,
+                    y: stepTilt ? Math.sign(deltaTilt) * fullVelocity : 0,
+                    z: 0
+                };
+
+                const op = this.operationForVelocity(velocity);
+                const speed = this.speedForVelocity(velocity);
+
+                const durationSeconds = stepPan && stepTilt
+                    ? Math.min(remainingPan, remainingTilt) / rate
+                    : Math.max(remainingPan, remainingTilt) / rate;
+
+                const durationMs = Math.max(
+                    25,
+                    Math.round(durationSeconds * 1000)
+                );
+
+                await this.runTimedCommand(op, speed, durationMs, velocity);
+
+                if (
+                    Math.abs(requested.pan - this.lastPan) <= epsilon ||
+                    Math.sign(requested.pan - this.lastPan) !== Math.sign(deltaPan)
+                ) {
+                    this.lastPan = requested.pan;
+                }
+
+                if (
+                    Math.abs(requested.tilt - this.lastTilt) <= epsilon ||
+                    Math.sign(requested.tilt - this.lastTilt) !== Math.sign(deltaTilt)
+                ) {
+                    this.lastTilt = requested.tilt;
+                }
+
+                deltaPan = requested.pan - this.lastPan;
+                deltaTilt = requested.tilt - this.lastTilt;
+            }
+
+            if (Math.abs(deltaZoom) > epsilon) {
+                const velocity = {
+                    x: 0,
+                    y: 0,
+                    z: Math.sign(deltaZoom) * fullVelocity
+                };
+
+                const op = this.operationForVelocity(velocity);
+                const speed = this.speedForVelocity(velocity);
+                const durationMs = Math.max(
+                    25,
+                    Math.round((Math.abs(deltaZoom) / rate) * 1000)
+                );
+
+                await this.runTimedCommand(op, speed, durationMs, velocity);
+            }
+
+            this.lastPan = requested.pan;
+            this.lastTilt = requested.tilt;
+            this.lastZoom = requested.zoom;
+            this.moving = false;
+            this.velocityPan = 0;
+            this.velocityTilt = 0;
+            this.velocityZoom = 0;
+            this.lastUpdate = Date.now();
+
+            this.logger.debug(
+                `PTZ: AbsoluteMove completed ` +
+                `pan=${this.lastPan.toFixed(4)}, ` +
+                `tilt=${this.lastTilt.toFixed(4)}, ` +
+                `zoom=${this.lastZoom.toFixed(4)}`
+            );
+        });
+    }
+
+    continuousMove(args) {
+        const velocity = this.parseVelocity(args);
+        const op = this.operationForVelocity(velocity);
+        const speed = op === OPERATION.STOP ? undefined : this.speedForVelocity(velocity);
+
+        return this.enqueue(async () => {
+            await this.sendCommand(op, speed);
+            this.updateMovementState(velocity, op);
+        });
+    }
+
+    stop() {
+        return this.enqueue(async () => {
+            await this.sendCommand(OPERATION.STOP);
+
+            this.integrateMovement();
+            this.moving = false;
+
+            this.velocityPan = 0;
+            this.velocityTilt = 0;
+            this.velocityZoom = 0;
+
+            this.lastUpdate = Date.now();
+        });
+    }
+}
+
+module.exports = ReolinkPtz;
