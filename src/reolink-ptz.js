@@ -59,7 +59,13 @@ class ReolinkPtz {
             ? Number(presetMapConfig.captureTolerance) : 0.01;
         this.presetMapRecallTolerance = Number.isFinite(Number(presetMapConfig.recallTolerance))
             ? Number(presetMapConfig.recallTolerance) : 0.03;
-        this.presetMap = this.loadPresetMap();
+        this.presetMap = this.loadPresetMap();        
+        
+        this.syncPresetMap().catch(error => {
+            this.logger.error(
+                `PTZ: preset synchronization failed: ${error.message}`
+            );
+        });
         this.captureArmed = false;
 
         // Serialize CGI operations to avoid overlapping Login/PtzCtrl requests.
@@ -399,6 +405,8 @@ class ReolinkPtz {
                 `PTZ: saved preset ${id} (${presetName})`
             );
 
+            await this.syncPresetMap();
+
             return String(id);
         });
     }
@@ -421,6 +429,8 @@ class ReolinkPtz {
             this.logger.debug(
                 `PTZ: removed preset ${id} (${preset.name})`
             );
+
+            await this.syncPresetMap();
         });
     }
 
@@ -461,6 +471,78 @@ savePresetMap() {
         JSON.stringify(this.presetMap, null, 2) + "\n",
         "utf8"
     );
+}
+
+async syncPresetMap() {
+    this.logger.info("PTZ: syncPresetMap() entered");
+
+    const existing = new Map(
+        this.presetMap.map(entry => [entry.id, entry])
+    );
+
+    const nativePresets = (await this.getPresets())
+        .sort((a, b) => a.id - b.id);
+
+    this.logger.info(
+        `PTZ: camera returned ${nativePresets.length} native presets`
+    );
+
+    const updated = [];
+
+    // Preserve existing mappings.
+    for (const preset of nativePresets) {
+        const current = existing.get(preset.id);
+
+        if (current) {
+            current.name = preset.name;
+            updated.push(current);
+        }
+    }
+
+    // Allocate coordinates for new native presets.
+    const newcomers = nativePresets.filter(
+        preset => !existing.has(preset.id)
+    );
+
+    if (newcomers.length > 0) {
+        const usedPan = new Set(updated.map(item => item.pan));
+
+        const allocatePan = () => {
+            for (let pan = -1.0; pan <= 1.0001; pan += 0.1) {
+                const rounded = Number(pan.toFixed(4));
+
+                if (!usedPan.has(rounded)) {
+                    usedPan.add(rounded);
+                    return rounded;
+                }
+            }
+
+            return 0;
+        };
+
+        for (const preset of newcomers) {
+            updated.push({
+                id: preset.id,
+                name: preset.name,
+                pan: allocatePan(),
+                tilt: 0,
+                zoom: 0
+            });
+        }
+    }
+
+    updated.sort((a, b) => a.id - b.id);
+
+    this.presetMap = updated;
+    this.savePresetMap();
+
+    this.logger.info(
+        `PTZ: synchronized ${updated.length} native preset mappings`
+    );
+
+    this.logger.info("PTZ: syncPresetMap() complete");
+
+    return updated;
 }
 
     presetDistance(left, right) {
