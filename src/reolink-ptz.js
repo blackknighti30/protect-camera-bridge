@@ -59,7 +59,16 @@ class ReolinkPtz {
             ? Number(presetMapConfig.captureTolerance) : 0.01;
         this.presetMapRecallTolerance = Number.isFinite(Number(presetMapConfig.recallTolerance))
             ? Number(presetMapConfig.recallTolerance) : 0.03;
-        this.presetMap = this.loadPresetMap();        
+        this.presetOrphanRecallTolerance = Number.isFinite(
+            Number(presetMapConfig.orphanRecallTolerance)
+        ) ? Number(presetMapConfig.orphanRecallTolerance) : 0.08;
+        this.presetOrphanFile = String(
+            presetMapConfig.orphanFile ||
+            path.join(path.dirname(this.presetMapFile), 'preset-map-orphans.json')
+        );
+
+        this.presetMap = this.loadPresetMap();
+        this.presetOrphans = this.loadPresetOrphans();
         
         this.syncPresetMap().catch(error => {
             this.logger.error(
@@ -461,6 +470,124 @@ class ReolinkPtz {
         }
     }
 
+    loadPresetOrphans() {
+        try {
+            if (!fs.existsSync(this.presetOrphanFile))
+                return [];
+
+            const parsed = JSON.parse(
+                fs.readFileSync(this.presetOrphanFile, 'utf8')
+            );
+
+            if (!Array.isArray(parsed))
+                throw new Error('orphan mapping root must be an array');
+
+            return parsed
+                .filter(item =>
+                    item &&
+                    Number.isInteger(Number(item.id)) &&
+                    Number.isFinite(Number(item.pan)) &&
+                    Number.isFinite(Number(item.tilt)) &&
+                    Number.isFinite(Number(item.zoom))
+                )
+                .map(item => ({
+                    id: Number(item.id),
+                    pan: Number(item.pan),
+                    tilt: Number(item.tilt),
+                    zoom: Number(item.zoom),
+                    name: String(
+                        item.name || `UniFi Bridge ${Number(item.id)}`
+                    ),
+                    removedAt: String(
+                        item.removedAt || new Date(0).toISOString()
+                    )
+                }));
+        } catch (error) {
+            this.logger.error(
+                `PTZ: unable to load preset orphan map ` +
+                `${this.presetOrphanFile}: ${error.message}`
+            );
+            return [];
+        }
+    }
+
+    savePresetOrphans() {
+        const directory = path.dirname(this.presetOrphanFile);
+        const temporaryFile = `${this.presetOrphanFile}.tmp`;
+        const serialized =
+            JSON.stringify(this.presetOrphans, null, 2) + '\n';
+
+        fs.mkdirSync(directory, { recursive: true });
+
+        try {
+            if (
+                fs.existsSync(this.presetOrphanFile) &&
+                fs.readFileSync(this.presetOrphanFile, 'utf8') === serialized
+            )
+                return false;
+        } catch (error) {
+            this.logger.warn(
+                `PTZ: unable to compare preset orphan map ` +
+                `${this.presetOrphanFile}: ${error.message}`
+            );
+        }
+
+        fs.writeFileSync(temporaryFile, serialized, 'utf8');
+
+        try {
+            fs.renameSync(temporaryFile, this.presetOrphanFile);
+        } catch (error) {
+            if (
+                error.code !== 'EBUSY' &&
+                error.code !== 'EPERM' &&
+                error.code !== 'EXDEV'
+            ) {
+                try {
+                    fs.unlinkSync(temporaryFile);
+                } catch (_) {
+                    // Preserve the original error.
+                }
+
+                throw error;
+            }
+
+            fs.copyFileSync(temporaryFile, this.presetOrphanFile);
+            fs.unlinkSync(temporaryFile);
+
+            this.logger.debug(
+                `PTZ: preset orphan map updated in place because ` +
+                `${this.presetOrphanFile} is a mounted file`
+            );
+        }
+
+        return true;
+    }
+
+    removeMatchingOrphans(entry) {
+        const originalLength = this.presetOrphans.length;
+
+        this.presetOrphans = this.presetOrphans.filter(orphan =>
+            orphan.id !== entry.id &&
+            this.presetDistance(orphan, entry) >
+                this.presetMapCaptureTolerance
+        );
+
+        return this.presetOrphans.length !== originalLength;
+    }
+
+    findOrphanedPreset(target) {
+        let nearest = null;
+
+        for (const entry of this.presetOrphans) {
+            const distance = this.presetDistance(entry, target);
+
+            if (!nearest || distance < nearest.distance)
+                nearest = { entry, distance };
+        }
+
+        return nearest;
+    }
+
     savePresetMap() {
         const directory = path.dirname(this.presetMapFile);
         const temporaryFile = `${this.presetMapFile}.tmp`;
@@ -516,40 +643,70 @@ async syncPresetMap() {
 
     const nativePresets = (await this.getPresets())
         .sort((a, b) => a.id - b.id);
-    const nativePresetIds = new Set(nativePresets.map(preset => preset.id));
+    const nativePresetIds = new Set(
+        nativePresets.map(preset => preset.id)
+    );
 
     this.logger.info(
         `PTZ: camera returned ${nativePresets.length} native presets`
     );
 
     const updated = [];
+    let orphanMapChanged = false;
 
-    // Remove cached mappings whose native Reolink preset no longer exists.
+    // Record mappings whose native Reolink preset was deleted.
     for (const entry of this.presetMap) {
         if (!nativePresetIds.has(entry.id)) {
             this.logger.info(
-                `PTZ: removed stale mapping for native preset ${entry.id} (${entry.name})`
+                `PTZ: removed stale mapping for native preset ` +
+                `${entry.id} (${entry.name})`
+            );
+
+            this.presetOrphans = this.presetOrphans.filter(
+                orphan => orphan.id !== entry.id
+            );
+
+            this.presetOrphans.push({
+                id: entry.id,
+                name: entry.name,
+                pan: entry.pan,
+                tilt: entry.tilt,
+                zoom: entry.zoom,
+                removedAt: new Date().toISOString()
+            });
+
+            orphanMapChanged = true;
+
+            this.logger.info(
+                `PTZ: recorded orphaned UniFi mapping for native preset ` +
+                `${entry.id} (${entry.name})`
             );
         }
     }
 
-    // Preserve existing mappings.
+    // Preserve mappings for native presets that still exist.
     for (const preset of nativePresets) {
         const current = existing.get(preset.id);
 
         if (current) {
             current.name = preset.name;
+
+            if (this.removeMatchingOrphans(current))
+                orphanMapChanged = true;
+
             updated.push(current);
         }
     }
 
-    // Allocate coordinates for new native presets.
+    // Allocate synthetic coordinates for newly discovered native presets.
     const newcomers = nativePresets.filter(
         preset => !existing.has(preset.id)
     );
 
     if (newcomers.length > 0) {
-        const usedPan = new Set(updated.map(item => item.pan));
+        const usedPan = new Set(
+            updated.map(item => item.pan)
+        );
 
         const allocatePan = () => {
             for (let pan = -1.0; pan <= 1.0001; pan += 0.1) {
@@ -565,20 +722,30 @@ async syncPresetMap() {
         };
 
         for (const preset of newcomers) {
-            updated.push({
+            const entry = {
                 id: preset.id,
                 name: preset.name,
                 pan: allocatePan(),
                 tilt: 0,
                 zoom: 0
-            });
+            };
+
+            if (this.removeMatchingOrphans(entry))
+                orphanMapChanged = true;
+
+            updated.push(entry);
         }
     }
 
     updated.sort((a, b) => a.id - b.id);
+    this.presetOrphans.sort((a, b) => a.id - b.id);
 
     this.presetMap = updated;
+
     const changed = this.savePresetMap();
+
+    if (orphanMapChanged)
+        this.savePresetOrphans();
 
     this.logger.info(
         `PTZ: synchronized ${updated.length} native preset mappings` +
@@ -639,10 +806,25 @@ async syncPresetMap() {
             const name = `UniFi Bridge ${id}`;
             await this.updatePreset(id, name, 1);
 
-            const entry = { id, pan: requested.pan, tilt: requested.tilt, zoom: requested.zoom, name };
+            const entry = {
+                id,
+                pan: requested.pan,
+                tilt: requested.tilt,
+                zoom: requested.zoom,
+                name
+            };
+
             this.presetMap.push(entry);
+
+            const orphanMapChanged =
+                this.removeMatchingOrphans(entry);
+
             this.presetMap.sort((a, b) => a.id - b.id);
             this.savePresetMap();
+
+            if (orphanMapChanged)
+                this.savePresetOrphans();
+
             this.captureArmed = false;
 
             this.logger.debug(
@@ -746,10 +928,27 @@ async syncPresetMap() {
 
         return this.enqueue(async () => {
             const nearest = this.findMappedPreset(requested);
+
             if (!nearest || nearest.distance > this.presetMapRecallTolerance) {
+                const orphan = this.findOrphanedPreset(requested);
+
+                if (
+                    orphan &&
+                    orphan.distance <= this.presetOrphanRecallTolerance
+                ) {
+                    throw new Error(
+                        `UniFi recalled orphaned preset ${orphan.entry.id} ` +
+                        `(${orphan.entry.name}); its native Reolink preset ` +
+                        `was deleted. Delete this stale preset from ` +
+                        `UniFi Protect`
+                    );
+                }
+
                 throw new Error(
                     `No native preset mapping for requested position ` +
-                    `pan=${requested.pan.toFixed(4)}, tilt=${requested.tilt.toFixed(4)}, zoom=${requested.zoom.toFixed(4)}`
+                    `pan=${requested.pan.toFixed(4)}, ` +
+                    `tilt=${requested.tilt.toFixed(4)}, ` +
+                    `zoom=${requested.zoom.toFixed(4)}`
                 );
             }
 
