@@ -461,17 +461,51 @@ class ReolinkPtz {
         }
     }
 
-savePresetMap() {
-    fs.mkdirSync(path.dirname(this.presetMapFile), {
-        recursive: true
-    });
+    savePresetMap() {
+        const directory = path.dirname(this.presetMapFile);
+        const temporaryFile = `${this.presetMapFile}.tmp`;
+        const serialized = JSON.stringify(this.presetMap, null, 2) + '\n';
 
-    fs.writeFileSync(
-        this.presetMapFile,
-        JSON.stringify(this.presetMap, null, 2) + "\n",
-        "utf8"
-    );
-}
+        fs.mkdirSync(directory, { recursive: true });
+
+        // Do not touch the file when the contents are already current.
+        try {
+            if (fs.existsSync(this.presetMapFile) &&
+                fs.readFileSync(this.presetMapFile, 'utf8') === serialized)
+                return false;
+        } catch (error) {
+            this.logger.warn(
+                `PTZ: unable to compare preset map ${this.presetMapFile}: ${error.message}`
+            );
+        }
+
+        // Write beside the destination and atomically rename it into place.
+        // This prevents a crash or power loss from leaving truncated JSON.
+        fs.writeFileSync(temporaryFile, serialized, 'utf8');
+        try {
+        fs.renameSync(temporaryFile, this.presetMapFile);
+    } catch (error) {
+        // Docker cannot rename over a file that is itself a bind-mount
+        // target. Fall back to updating the mounted inode in place.
+        if (error.code !== 'EBUSY' && error.code !== 'EPERM' &&
+            error.code !== 'EXDEV') {
+            try {
+                fs.unlinkSync(temporaryFile);
+            } catch (_) {
+                // Preserve the original error.
+            }
+            throw error;
+        }
+
+        fs.copyFileSync(temporaryFile, this.presetMapFile);
+        fs.unlinkSync(temporaryFile);
+
+        this.logger.debug(
+            `PTZ: preset map updated in place because ${this.presetMapFile} is a mounted file`
+        );
+    }
+        return true;
+    }
 
 async syncPresetMap() {
     this.logger.info("PTZ: syncPresetMap() entered");
@@ -482,12 +516,22 @@ async syncPresetMap() {
 
     const nativePresets = (await this.getPresets())
         .sort((a, b) => a.id - b.id);
+    const nativePresetIds = new Set(nativePresets.map(preset => preset.id));
 
     this.logger.info(
         `PTZ: camera returned ${nativePresets.length} native presets`
     );
 
     const updated = [];
+
+    // Remove cached mappings whose native Reolink preset no longer exists.
+    for (const entry of this.presetMap) {
+        if (!nativePresetIds.has(entry.id)) {
+            this.logger.info(
+                `PTZ: removed stale mapping for native preset ${entry.id} (${entry.name})`
+            );
+        }
+    }
 
     // Preserve existing mappings.
     for (const preset of nativePresets) {
@@ -534,10 +578,11 @@ async syncPresetMap() {
     updated.sort((a, b) => a.id - b.id);
 
     this.presetMap = updated;
-    this.savePresetMap();
+    const changed = this.savePresetMap();
 
     this.logger.info(
-        `PTZ: synchronized ${updated.length} native preset mappings`
+        `PTZ: synchronized ${updated.length} native preset mappings` +
+        (changed ? ' (saved)' : ' (unchanged)')
     );
 
     this.logger.info("PTZ: syncPresetMap() complete");
@@ -596,6 +641,7 @@ async syncPresetMap() {
 
             const entry = { id, pan: requested.pan, tilt: requested.tilt, zoom: requested.zoom, name };
             this.presetMap.push(entry);
+            this.presetMap.sort((a, b) => a.id - b.id);
             this.savePresetMap();
             this.captureArmed = false;
 
