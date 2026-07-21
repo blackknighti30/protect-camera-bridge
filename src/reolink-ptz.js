@@ -567,7 +567,6 @@ class ReolinkPtz {
         const originalLength = this.presetOrphans.length;
 
         this.presetOrphans = this.presetOrphans.filter(orphan =>
-            orphan.id !== entry.id &&
             this.presetDistance(orphan, entry) >
                 this.presetMapCaptureTolerance
         );
@@ -814,12 +813,62 @@ async syncPresetMap() {
                 name
             };
 
+            const displacedMappings = this.presetMap.filter(
+                current => current.id === id
+            );
+
+            this.presetMap = this.presetMap.filter(
+                current => current.id !== id
+            );
+
+            let orphanMapChanged = false;
+
+            for (const displaced of displacedMappings) {
+                if (
+                    this.presetDistance(displaced, entry) <=
+                    this.presetMapCaptureTolerance
+                ) {
+                    continue;
+                }
+
+                this.presetOrphans = this.presetOrphans.filter(
+                    orphan =>
+                        this.presetDistance(orphan, displaced) >
+                        this.presetMapCaptureTolerance
+                );
+
+                this.presetOrphans.push({
+                    id: displaced.id,
+                    name: displaced.name,
+                    pan: displaced.pan,
+                    tilt: displaced.tilt,
+                    zoom: displaced.zoom,
+                    removedAt: new Date().toISOString()
+                });
+
+                orphanMapChanged = true;
+
+                this.logger.info(
+                    `PTZ: native preset ID ${id} was reused; ` +
+                    `recorded displaced mapping as orphan ` +
+                    `pan=${displaced.pan.toFixed(4)}, ` +
+                    `tilt=${displaced.tilt.toFixed(4)}, ` +
+                    `zoom=${displaced.zoom.toFixed(4)}`
+                );
+            }
+
             this.presetMap.push(entry);
 
-            const orphanMapChanged =
-                this.removeMatchingOrphans(entry);
+            if (this.removeMatchingOrphans(entry))
+                orphanMapChanged = true;
 
             this.presetMap.sort((a, b) => a.id - b.id);
+            this.presetOrphans.sort((a, b) =>
+                String(a.removedAt).localeCompare(
+                    String(b.removedAt)
+                )
+            );
+
             this.savePresetMap();
 
             if (orphanMapChanged)
