@@ -345,12 +345,38 @@ GetNetworkInterfaces: (args) => {
                         this.ptz.getPresets()
                             .then(presets => {
                                 callback(null, {
-                                    Preset: presets.map(preset => ({
-                                        attributes: {
-                                            token: preset.token
-                                        },
-                                        Name: preset.name
-                                    }))
+                                    Preset: presets.map(preset => {
+                                        const mapping = this.ptz.presetMap.find(
+                                            entry => entry.id === preset.id
+                                        );
+
+                                        const result = {
+                                            attributes: {
+                                                token: preset.token
+                                            },
+                                            Name: preset.name
+                                        };
+
+                                        if (mapping) {
+                                            result.PTZPosition = {
+                                                PanTilt: {
+                                                    attributes: {
+                                                        x: mapping.pan,
+                                                        y: mapping.tilt,
+                                                        space: 'http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace'
+                                                    }
+                                                },
+                                                Zoom: {
+                                                    attributes: {
+                                                        x: mapping.zoom,
+                                                        space: 'http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace'
+                                                    }
+                                                }
+                                            };
+                                        }
+
+                                        return result;
+                                    })
                                 });
                             })
                             .catch(error => {
