@@ -8,7 +8,7 @@ const fs = require('fs');
 const logger = require('simple-node-logger');
 
 const { getIp4FromMac } = require('./net-tools')
-const ReolinkPtz = require('./reolink-ptz')
+const CameraFactory = require('./camera/camera-factory')
 
 process.on('uncaughtException', err => {
     console.error('UNCAUGHT EXCEPTION:');
@@ -89,8 +89,10 @@ module.exports = class OnvifServer {
         ];
 
 
+        this.camera = null;
         if (this.config.ptz && this.config.ptz.enabled === true) {
-            this.ptz = new ReolinkPtz(this.logger, this.config.ptz);
+            this.camera = CameraFactory.create(this.logger, this.config.ptz);
+            this.ptz = this.camera.getPtzController();
             this.ptzConfiguration = {
                 attributes: { token: 'ptz_config_token' },
                 Name: 'TrackMixPTZ', UseCount: this.profiles.length,
