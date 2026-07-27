@@ -1,14 +1,14 @@
 'use strict';
 
 const CameraAdapter = require('../camera-adapter');
-const ReolinkPtz = require('../../reolink-ptz');
+const ReolinkPtzController = require('./reolink-ptz-controller');
 const ReolinkClient = require('./reolink-client');
 
 /**
  * Reolink camera-family adapter.
  *
  * For this first migration step, the adapter deliberately wraps the existing
- * ReolinkPtz implementation unchanged. HTTP/client extraction and event
+ * ReolinkPtzController implementation unchanged. HTTP/client extraction and event
  * support can therefore be introduced in later commits without altering the
  * ONVIF service contract or current preset behavior.
  */
@@ -18,7 +18,7 @@ class ReolinkAdapter extends CameraAdapter {
 
         this.client = new ReolinkClient(logger, config);
         this.ptz = config.enabled === true
-            ? new ReolinkPtz(logger, config, this.client)
+            ? new ReolinkPtzController(logger, config, this.client)
             : null;
     }
 

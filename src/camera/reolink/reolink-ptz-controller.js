@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const ReolinkClient = require('./camera/reolink/reolink-client');
+const ReolinkClient = require('./reolink-client');
 
 const DEFAULTS = Object.freeze({
     port: 80,
@@ -26,7 +26,7 @@ const OPERATION = Object.freeze({
     ZOOM_OUT: 'ZoomDec'
 });
 
-class ReolinkPtz {
+class ReolinkPtzController {
     constructor(logger, config, client) {
         this.logger = logger;
         this.config = { ...DEFAULTS, ...(config || {}) };
@@ -937,4 +937,4 @@ async syncPresetMap() {
     }
 }
 
-module.exports = ReolinkPtz;
+module.exports = ReolinkPtzController;
