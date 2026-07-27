@@ -2,6 +2,7 @@
 
 const CameraAdapter = require('../camera-adapter');
 const ReolinkPtz = require('../../reolink-ptz');
+const ReolinkClient = require('./reolink-client');
 
 /**
  * Reolink camera-family adapter.
@@ -15,8 +16,9 @@ class ReolinkAdapter extends CameraAdapter {
     constructor(logger, config) {
         super(logger, config);
 
+        this.client = new ReolinkClient(logger, config);
         this.ptz = config.enabled === true
-            ? new ReolinkPtz(logger, config)
+            ? new ReolinkPtz(logger, config, this.client)
             : null;
     }
 

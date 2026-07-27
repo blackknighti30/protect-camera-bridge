@@ -1,6 +1,7 @@
-const http = require('http');
 const fs = require('fs');
 const path = require('path');
+
+const ReolinkClient = require('./camera/reolink/reolink-client');
 
 const DEFAULTS = Object.freeze({
     port: 80,
@@ -26,13 +27,11 @@ const OPERATION = Object.freeze({
 });
 
 class ReolinkPtz {
-    constructor(logger, config) {
+    constructor(logger, config, client) {
         this.logger = logger;
         this.config = { ...DEFAULTS, ...(config || {}) };
         this.validateConfig();
-
-        this.token = null;
-        this.tokenExpiresAt = 0;
+        this.client = client || new ReolinkClient(logger, this.config);
 
         // Public state consumed by onvif-server.js.
         // lastPan/lastTilt/lastZoom represent the estimated current PTZ
@@ -111,102 +110,8 @@ class ReolinkPtz {
         return result;
     }
 
-    request(path, body) {
-        const payload = body ? JSON.stringify(body) : '';
-        const options = {
-            hostname: this.config.host,
-            port: this.config.port,
-            path,
-            method: body ? 'POST' : 'GET',
-            headers: body ? {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(payload)
-            } : {}
-        };
-
-        return new Promise((resolve, reject) => {
-            const req = http.request(options, res => {
-                let data = '';
-                res.setEncoding('utf8');
-                res.on('data', chunk => data += chunk);
-                res.on('end', () => {
-                    if (res.statusCode < 200 || res.statusCode >= 300)
-                        return reject(new Error(`Reolink HTTP ${res.statusCode}`));
-
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (error) {
-                        reject(new Error(`Invalid Reolink JSON: ${error.message}`));
-                    }
-                });
-            });
-
-            req.setTimeout(this.config.timeoutMs, () => req.destroy(new Error('Reolink request timed out')));
-            req.on('error', reject);
-            if (body) req.write(payload);
-            req.end();
-        });
-    }
-
-    async login(force = false) {
-        const now = Date.now();
-        if (!force && this.token && now < this.tokenExpiresAt - 30000) return this.token;
-
-        const response = await this.request('/cgi-bin/api.cgi?cmd=Login', [{
-            cmd: 'Login',
-            action: 0,
-            param: {
-                User: {
-                    userName: this.config.username,
-                    password: this.config.password
-                }
-            }
-        }]);
-
-        const result = response && response[0];
-        if (!result || result.code !== 0 || !result.value || !result.value.Token)
-            throw new Error('Reolink login failed');
-
-        this.token = result.value.Token.name;
-        this.tokenExpiresAt = now + Number(result.value.Token.leaseTime || 3600) * 1000;
-        return this.token;
-    }
-
-    isExpiredToken(result) {
-        return Boolean(result && result.code === 1 && result.error && result.error.rspCode === -6);
-    }
-
-    async sendCommand(op, speed) {
-        let token = await this.login();
-        const payload = [{
-            cmd: 'PtzCtrl',
-            action: 0,
-            param: {
-                channel: this.config.channel,
-                op,
-                ...(speed === undefined ? {} : { speed })
-            }
-        }];
-
-        const send = currentToken => this.request(
-            `/cgi-bin/api.cgi?cmd=PtzCtrl&token=${encodeURIComponent(currentToken)}`,
-            payload
-        );
-
-        let response = await send(token);
-        let result = response && response[0];
-
-        if (this.isExpiredToken(result)) {
-            this.token = null;
-            token = await this.login(true);
-            response = await send(token);
-            result = response && response[0];
-        }
-
-        if (!result || result.code !== 0)
-            throw new Error(`Reolink PTZ command ${op} failed`);
-
-        this.logger.debug(`PTZ: Reolink command ${op} accepted`);
+    sendCommand(op, speed) {
+        return this.client.sendPtzCommand(op, speed);
     }
 
     // Backward-compatible name used by earlier patches or local code.
@@ -279,35 +184,8 @@ class ReolinkPtz {
         return this.speedForVelocity(velocity);
     }
 
-    async sendApiCommand(cmd, param) {
-        const send = async token => {
-            const payload = [{
-                cmd,
-                action: 0,
-                param
-            }];
-
-            return this.request(
-                `/cgi-bin/api.cgi?cmd=${encodeURIComponent(cmd)}&token=${encodeURIComponent(token)}`,
-                payload
-            );
-        };
-
-        let token = await this.login();
-        let response = await send(token);
-        let result = response && response[0];
-
-        if (this.isExpiredToken(result)) {
-            this.token = null;
-            token = await this.login(true);
-            response = await send(token);
-            result = response && response[0];
-        }
-
-        if (!result || result.code !== 0)
-            throw new Error(`Reolink API command ${cmd} failed`);
-
-        return result.value || {};
+    sendApiCommand(cmd, param) {
+        return this.client.sendApiCommand(cmd, param);
     }
 
     async updatePreset(id, name, enable) {
