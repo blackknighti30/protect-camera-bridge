@@ -10,6 +10,7 @@ const logger = require('simple-node-logger');
 const { getIp4FromMac } = require('./net-tools')
 const CameraFactory = require('./camera/camera-factory')
 const createPtzService = require('./onvif/ptz-service')
+const createMediaService = require('./onvif/media-service')
 
 process.on('uncaughtException', err => {
     console.error('UNCAUGHT EXCEPTION:');
@@ -294,50 +295,7 @@ GetNetworkInterfaces: (args) => {
             
             PTZService: createPtzService(this),
 
-            MediaService: {
-                Media: {
-                    GetProfiles: (args) => {
-                        return {
-                            Profiles: this.profiles
-                        };
-                    },
-
-                    GetVideoSources: (args) => {
-                        return {
-                            VideoSources: [
-                                this.videoSource
-                            ]
-                        };
-                    },
-
-                    GetSnapshotUri: (args) => {
-                        let uri = `http://${this.config.hostname}:${this.config.ports.server}/snapshot.png`;
-
-                        if (this.config.highQuality.snapshot)
-                            uri = `http://${this.config.hostname}:${this.config.ports.snapshot}${this.config.highQuality.snapshot}`;
-
-                        return {
-                            MediaUri: {
-                                Uri: uri,
-                                InvalidAfterConnect: false,
-                                InvalidAfterReboot: false,
-                                Timeout: 'PT30S'
-                            }
-                        };
-                    },
-
-                    GetStreamUri: (args) => {
-                        return {
-                            MediaUri: {
-                                Uri: `rtsp://${this.config.hostname}:${this.config.ports.rtsp}${this.config.highQuality.rtsp}`,
-                                InvalidAfterConnect: false,
-                                InvalidAfterReboot: false,
-                                Timeout: 'PT30S'
-                            }
-                        };
-                    }
-                }
-            }
+            MediaService: createMediaService(this)
         };
     }
 
