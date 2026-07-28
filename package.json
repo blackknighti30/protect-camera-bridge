@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "description": "RTSP to ONVIF Proxy Appliance",
   "main": "main.js",
+  "scripts": {
+    "check": "find main.js src test -type f -name '*.js' -print0 | xargs -0 -n1 node --check",
+    "test": "node --test test/*.test.js"
+  },
   "license": "MIT",
   "author": {
     "git" : "https://github.com/p10tyr/rtsp-to-onvif",
