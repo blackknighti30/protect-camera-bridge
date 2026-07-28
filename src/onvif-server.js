@@ -2,6 +2,7 @@
 
 const { getIp4FromMac } = require('./net-tools');
 const CameraFactory = require('./camera/camera-factory');
+const createEventManager = require('./events/event-manager');
 const createDeviceService = require('./onvif/device-service');
 const createEventService = require('./onvif/event-service');
 const createMediaService = require('./onvif/media-service');
@@ -104,6 +105,8 @@ module.exports = class OnvifServer {
             };
             for (const profile of this.profiles) profile.PTZConfiguration = this.ptzConfiguration;
         }
+
+        this.events = createEventManager(this);
 
         this.onvif = {
             DeviceService: createDeviceService(this),

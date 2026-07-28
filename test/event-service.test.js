@@ -3,15 +3,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+const createEventManager = require('../src/events/event-manager');
 const createEventService = require('../src/onvif/event-service');
 
-function createServer() {
-    return {
+function createServer(dependencies = {}) {
+    const server = {
         config: {
             hostname: '192.168.1.97',
             ports: { server: 8081 }
         }
     };
+
+    server.events = createEventManager(server, dependencies);
+    return server;
 }
 
 test('capabilities advertise pull-point support', () => {
@@ -36,13 +40,12 @@ test('event properties expose the ONVIF concrete topic dialect', () => {
     ]);
 });
 
-test('CreatePullPointSubscription returns the local event endpoint', () => {
-    const server = createServer();
-    const now = new Date('2026-07-28T01:00:00.000Z');
-    const service = createEventService(server, {
-        now: () => new Date(now),
+test('CreatePullPointSubscription delegates to the event manager', () => {
+    const server = createServer({
+        now: () => new Date('2026-07-28T01:00:00.000Z'),
         createId: () => 'subscription-1'
-    }).Event;
+    });
+    const service = createEventService(server).Event;
 
     const response = service.CreatePullPointSubscription({
         InitialTerminationTime: 'PT30S'
@@ -57,33 +60,36 @@ test('CreatePullPointSubscription returns the local event endpoint', () => {
         'subscription-1'
     );
     assert.equal(response.TerminationTime, '2026-07-28T01:00:30.000Z');
-    assert.equal(server.eventSubscriptions.size, 1);
 });
 
-test('PullMessages returns an empty queue for a new subscription', () => {
-    const server = createServer();
-    const service = createEventService(server, {
+test('PullMessages returns notifications published through the manager', () => {
+    const server = createServer({
         now: () => new Date('2026-07-28T01:00:00.000Z'),
-        createId: () => 'subscription-1'
-    }).Event;
+        createId: () => 'subscription-1',
+        notificationBuilder: (event) => ({ event })
+    });
+    const service = createEventService(server).Event;
 
     service.CreatePullPointSubscription({});
+    server.events.publish({ type: 'motion', state: true });
+
     const response = service.PullMessages({
         SubscriptionId: 'subscription-1',
         MessageLimit: 10
     });
 
-    assert.deepEqual(response.NotificationMessage, []);
-    assert.equal(response.TerminationTime, '2026-07-28T01:01:00.000Z');
+    assert.deepEqual(response.NotificationMessage, [
+        { event: { type: 'motion', state: true } }
+    ]);
 });
 
-test('Renew extends an existing subscription', () => {
-    const server = createServer();
+test('Renew delegates to the event manager', () => {
     let current = new Date('2026-07-28T01:00:00.000Z');
-    const service = createEventService(server, {
+    const server = createServer({
         now: () => new Date(current),
         createId: () => 'subscription-1'
-    }).Event;
+    });
+    const service = createEventService(server).Event;
 
     service.CreatePullPointSubscription({});
     current = new Date('2026-07-28T01:00:10.000Z');
@@ -96,14 +102,14 @@ test('Renew extends an existing subscription', () => {
     assert.equal(response.TerminationTime, '2026-07-28T01:02:10.000Z');
 });
 
-test('Unsubscribe removes an existing subscription', () => {
-    const server = createServer();
-    const service = createEventService(server, {
+test('Unsubscribe delegates to the event manager', () => {
+    const server = createServer({
         createId: () => 'subscription-1'
-    }).Event;
+    });
+    const service = createEventService(server).Event;
 
     service.CreatePullPointSubscription({});
     service.Unsubscribe({ SubscriptionId: 'subscription-1' });
 
-    assert.equal(server.eventSubscriptions.size, 0);
+    assert.equal(server.events.subscriptionCount(), 0);
 });
