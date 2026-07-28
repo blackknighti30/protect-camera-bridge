@@ -59,3 +59,43 @@ test('getMotionState accepts an explicit channel', async () => {
         param: { channel: 7 }
     });
 });
+
+
+test('getAiState delegates to GetAiState using configured channel', async () => {
+    const client = createClient();
+    let received;
+
+    client.sendApiCommand = async (cmd, param) => {
+        received = { cmd, param };
+        return {
+            people: { alarm_state: 1 }
+        };
+    };
+
+    const result = await client.getAiState();
+
+    assert.deepEqual(received, {
+        cmd: 'GetAiState',
+        param: { channel: 3 }
+    });
+    assert.deepEqual(result, {
+        people: { alarm_state: 1 }
+    });
+});
+
+test('getAiState accepts an explicit channel', async () => {
+    const client = createClient();
+    let received;
+
+    client.sendApiCommand = async (cmd, param) => {
+        received = { cmd, param };
+        return {};
+    };
+
+    await client.getAiState('5');
+
+    assert.deepEqual(received, {
+        cmd: 'GetAiState',
+        param: { channel: 5 }
+    });
+});

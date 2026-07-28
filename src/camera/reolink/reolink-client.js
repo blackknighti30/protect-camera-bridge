@@ -171,6 +171,12 @@ class ReolinkClient {
         });
     }
 
+    async getAiState(channel = this.config.channel) {
+        return this.sendApiCommand('GetAiState', {
+            channel: Number(channel)
+        });
+    }
+
     async sendPtzCommand(op, speed) {
         await this.sendApiCommand('PtzCtrl', {
             channel: this.config.channel,

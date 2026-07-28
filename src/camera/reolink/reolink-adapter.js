@@ -4,6 +4,8 @@ const CameraAdapter = require('../camera-adapter');
 const ReolinkPtzController = require('./reolink-ptz-controller');
 const ReolinkClient = require('./reolink-client');
 const ReolinkMotionController = require('./reolink-motion-controller');
+const ReolinkAnalyticsController =
+    require('./reolink-analytics-controller');
 
 /**
  * Reolink camera-family adapter.
@@ -23,6 +25,11 @@ class ReolinkAdapter extends CameraAdapter {
             this.client,
             config
         );
+        this.analytics = new ReolinkAnalyticsController(
+            logger,
+            this.client,
+            config
+        );
         this.ptz = config.enabled === true
             ? new ReolinkPtzController(logger, config, this.client)
             : null;
@@ -38,10 +45,14 @@ class ReolinkAdapter extends CameraAdapter {
 
     startEvents(publish) {
         this.motion.start(publish);
+        this.analytics.start(publish);
     }
 
     async close() {
-        await this.motion.close();
+        await Promise.all([
+            this.motion.close(),
+            this.analytics.close()
+        ]);
         if (this.ptz && typeof this.ptz.close === 'function')
             await Promise.resolve(this.ptz.close());
     }

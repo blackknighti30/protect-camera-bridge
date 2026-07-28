@@ -25,22 +25,30 @@ function createConfig() {
 
 test('Reolink adapter starts and closes its motion controller', async () => {
     const adapter = new ReolinkAdapter(createLogger(), createConfig());
-    let publisher;
-    let closed = false;
+    const publishers = [];
+    let motionClosed = false;
+    let analyticsClosed = false;
 
     adapter.motion.start = callback => {
-        publisher = callback;
+        publishers.push(callback);
+    };
+    adapter.analytics.start = callback => {
+        publishers.push(callback);
     };
     adapter.motion.close = async () => {
-        closed = true;
+        motionClosed = true;
+    };
+    adapter.analytics.close = async () => {
+        analyticsClosed = true;
     };
     adapter.ptz.close = async () => {};
 
     const publish = () => {};
     adapter.startEvents(publish);
 
-    assert.equal(publisher, publish);
+    assert.deepEqual(publishers, [publish, publish]);
 
     await adapter.close();
-    assert.equal(closed, true);
+    assert.equal(motionClosed, true);
+    assert.equal(analyticsClosed, true);
 });
