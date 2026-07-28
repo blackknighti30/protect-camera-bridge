@@ -1,7 +1,3 @@
-const soap = require('soap');
-const http = require('http');
-const url = require('url');
-const fs = require('fs');
 const logger = require('simple-node-logger');
 
 const { getIp4FromMac } = require('./net-tools')
@@ -10,6 +6,7 @@ const createPtzService = require('./onvif/ptz-service')
 const createMediaService = require('./onvif/media-service')
 const createDeviceService = require('./onvif/device-service')
 const startDiscovery = require('./onvif/discovery-service')
+const { handleHttpRequest, startHttpServer, enableDebugOutput } = require('./onvif/http-server')
 
 process.on('uncaughtException', err => {
     console.error('UNCAUGHT EXCEPTION:');
@@ -132,62 +129,15 @@ module.exports = class OnvifServer {
     }
 
     listen(request, response) {
-        let action = url.parse(request.url, true).pathname;
-        if (action == '/snapshot.png') {
-            let image = fs.readFileSync('./resources/snapshot.png');
-            response.writeHead(200, { 'Content-Type': 'image/png' });
-            response.end(image, 'binary');
-        } else {
-            response.writeHead(404, { 'Content-Type': 'text/plain' });
-            response.write('404 Not Found\n');
-            response.end();
-        }
+        return handleHttpRequest(request, response);
     }
 
     startHttpServer() {
-        this.logger.info(`SERVER: ${this.config.name} - HTTP listening on ${this.config.hostname}:${this.config.ports.server}`);
-
-        this.server = http.createServer(this.listen);
-        this.server.listen(this.config.ports.server, this.config.hostname);
-
-        this.deviceService = soap.listen(this.server, {
-            path: '/onvif/device_service',
-            services: this.onvif,
-            xml: fs.readFileSync('./wsdl/device_service.wsdl', 'utf8'),
-            forceSoap12Headers: true
-        });
-       
-
-        this.mediaService = soap.listen(this.server, {
-            path: '/onvif/media_service', services: this.onvif,
-            xml: fs.readFileSync('./wsdl/media_service.wsdl', 'utf8'), forceSoap12Headers: true
-        });
-        if (this.ptz) {
-            this.ptzService = soap.listen(this.server, {
-                path: '/onvif/ptz_service', services: this.onvif,
-                xml: fs.readFileSync('./wsdl/ptz_service.wsdl', 'utf8'), forceSoap12Headers: true
-            });
-        }
-        
+        return startHttpServer(this);
     }
 
     enableDebugOutput() {
-        this.deviceService.log = function(type, data, req){
-            console.debug(`SERVER: ${data}`);
-            //there is no logger in this context
-        };
-        this.mediaService.log = function(type, data, req){
-            console.debug(`SERVER: ${data}`);
-            //there is no logger in this context
-        };
-        if (this.ptzService) this.ptzService.log = function(type, data, req){ console.debug(`SERVER: ${data}`); };
-        // this.deviceService.on('request', (request, methodName) => {
-        //     this.logger.debug(`SERVER: ${this.config.name} - DeviceService: ${methodName}`);
-        // });
-
-        // this.mediaService.on('request', (request, methodName) => {
-        //     this.logger.debug(`SERVER: ${this.config.name} -  MediaService: ${methodName}`);
-        // });
+        return enableDebugOutput(this);
     }
 
     startDiscovery() {
