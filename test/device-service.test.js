@@ -36,6 +36,11 @@ test('GetCapabilities advertises device and media endpoints', () => {
         response.Capabilities.Media.Extension.ProfileCapabilities.MaximumNumberOfProfiles,
         2
     );
+    assert.equal(
+        response.Capabilities.Event.XAddr,
+        'http://192.168.1.97:8081/onvif/events_service'
+    );
+    assert.equal(response.Capabilities.Event.WSPullPointSupport, true);
     assert.equal(response.Capabilities.PTZ, undefined);
 });
 
@@ -54,9 +59,13 @@ test('GetServices includes the PTZ service conditionally', () => {
     const withoutPtz = createDeviceService(createServer()).Device.GetServices({});
     const withPtz = createDeviceService(createServer({ ptz: {} })).Device.GetServices({});
 
-    assert.equal(withoutPtz.Service.length, 2);
-    assert.equal(withPtz.Service.length, 3);
-    assert.equal(withPtz.Service[2].Namespace, 'http://www.onvif.org/ver20/ptz/wsdl');
+    assert.equal(withoutPtz.Service.length, 3);
+    assert.equal(withPtz.Service.length, 4);
+    assert.equal(
+        withoutPtz.Service[2].Namespace,
+        'http://www.onvif.org/ver10/events/wsdl'
+    );
+    assert.equal(withPtz.Service[3].Namespace, 'http://www.onvif.org/ver20/ptz/wsdl');
 });
 
 test('GetNetworkInterfaces returns configured network identity', () => {

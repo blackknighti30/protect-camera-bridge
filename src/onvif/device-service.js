@@ -118,6 +118,20 @@ module.exports = function createDeviceService(server) {
                     }
                 }
 
+
+                if (
+                    args.Category === undefined ||
+                    args.Category == 'All' ||
+                    args.Category == 'Events'
+                ) {
+                    response.Capabilities.Event = {
+                        XAddr: `http://${server.config.hostname}:${server.config.ports.server}/onvif/events_service`,
+                        WSSubscriptionPolicySupport: false,
+                        WSPullPointSupport: true,
+                        WSPausableSubscriptionManagerInterfaceSupport: false
+                    };
+                }
+
                 return response;
             },
 
@@ -136,6 +150,11 @@ module.exports = function createDeviceService(server) {
                             Namespace: 'http://www.onvif.org/ver10/media/wsdl',
                             XAddr: `http://${server.config.hostname}:${server.config.ports.server}/onvif/media_service`,
                             Version: { Major: 2, Minor: 5 }
+                        },
+                        {
+                            Namespace: 'http://www.onvif.org/ver10/events/wsdl',
+                            XAddr: `http://${server.config.hostname}:${server.config.ports.server}/onvif/events_service`,
+                            Version: { Major: 2, Minor: 6 }
                         },
                         ...(server.ptz ? [{
                             Namespace: 'http://www.onvif.org/ver20/ptz/wsdl',

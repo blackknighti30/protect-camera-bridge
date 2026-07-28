@@ -40,6 +40,13 @@ function startHttpServer(server) {
         forceSoap12Headers: true
     });
 
+    server.eventService = soap.listen(server.server, {
+        path: '/onvif/events_service',
+        services: server.onvif,
+        xml: fs.readFileSync('./wsdl/events_service.wsdl', 'utf8'),
+        forceSoap12Headers: true
+    });
+
     if (server.ptz) {
         server.ptzService = soap.listen(server.server, {
             path: '/onvif/ptz_service', services: server.onvif,
@@ -54,6 +61,7 @@ function enableDebugOutput(server) {
     };
 
     server.deviceService.log = logSoapMessage;
+    server.eventService.log = logSoapMessage;
     server.mediaService.log = logSoapMessage;
 
     if (server.ptzService)

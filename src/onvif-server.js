@@ -3,6 +3,7 @@
 const { getIp4FromMac } = require('./net-tools');
 const CameraFactory = require('./camera/camera-factory');
 const createDeviceService = require('./onvif/device-service');
+const createEventService = require('./onvif/event-service');
 const createMediaService = require('./onvif/media-service');
 const createPtzService = require('./onvif/ptz-service');
 const startDiscovery = require('./onvif/discovery-service');
@@ -106,6 +107,7 @@ module.exports = class OnvifServer {
 
         this.onvif = {
             DeviceService: createDeviceService(this),
+            EventService: createEventService(this),
             MediaService: createMediaService(this),
             PTZService: createPtzService(this)
         };
