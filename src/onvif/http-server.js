@@ -1,6 +1,5 @@
 'use strict';
 
-const soap = require('soap');
 const http = require('http');
 const url = require('url');
 const fs = require('fs');
@@ -20,6 +19,8 @@ function handleHttpRequest(request, response) {
 }
 
 function startHttpServer(server) {
+    const soap = require('soap');
+
     server.logger.info(`SERVER: ${server.config.name} - HTTP listening on ${server.config.hostname}:${server.config.ports.server}`);
 
     server.server = http.createServer(handleHttpRequest);
