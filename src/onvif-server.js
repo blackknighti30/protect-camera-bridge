@@ -1,12 +1,12 @@
-const logger = require('simple-node-logger');
+'use strict';
 
-const { getIp4FromMac } = require('./net-tools')
-const CameraFactory = require('./camera/camera-factory')
-const createPtzService = require('./onvif/ptz-service')
-const createMediaService = require('./onvif/media-service')
-const createDeviceService = require('./onvif/device-service')
-const startDiscovery = require('./onvif/discovery-service')
-const { handleHttpRequest, startHttpServer, enableDebugOutput } = require('./onvif/http-server')
+const { getIp4FromMac } = require('./net-tools');
+const CameraFactory = require('./camera/camera-factory');
+const createDeviceService = require('./onvif/device-service');
+const createMediaService = require('./onvif/media-service');
+const createPtzService = require('./onvif/ptz-service');
+const startDiscovery = require('./onvif/discovery-service');
+const { handleHttpRequest, startHttpServer, enableDebugOutput } = require('./onvif/http-server');
 
 process.on('uncaughtException', err => {
     console.error('UNCAUGHT EXCEPTION:');
@@ -88,6 +88,8 @@ module.exports = class OnvifServer {
 
 
         this.camera = null;
+        this.ptz = null;
+
         if (this.config.ptz && this.config.ptz.enabled === true) {
             this.camera = CameraFactory.create(this.logger, this.config.ptz);
             this.ptz = this.camera.getPtzController();
@@ -104,10 +106,8 @@ module.exports = class OnvifServer {
 
         this.onvif = {
             DeviceService: createDeviceService(this),
-            
-            PTZService: createPtzService(this),
-
-            MediaService: createMediaService(this)
+            MediaService: createMediaService(this),
+            PTZService: createPtzService(this)
         };
     }
 

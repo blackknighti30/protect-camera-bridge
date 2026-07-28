@@ -1,12 +1,15 @@
+'use strict';
+
 const soap = require('soap');
 const http = require('http');
 const url = require('url');
 const fs = require('fs');
 
 function handleHttpRequest(request, response) {
-    let action = url.parse(request.url, true).pathname;
-    if (action == '/snapshot.png') {
-        let image = fs.readFileSync('./resources/snapshot.png');
+    const action = url.parse(request.url, true).pathname;
+
+    if (action === '/snapshot.png') {
+        const image = fs.readFileSync('./resources/snapshot.png');
         response.writeHead(200, { 'Content-Type': 'image/png' });
         response.end(image, 'binary');
     } else {
@@ -30,9 +33,12 @@ function startHttpServer(server) {
     });
 
     server.mediaService = soap.listen(server.server, {
-        path: '/onvif/media_service', services: server.onvif,
-        xml: fs.readFileSync('./wsdl/media_service.wsdl', 'utf8'), forceSoap12Headers: true
+        path: '/onvif/media_service',
+        services: server.onvif,
+        xml: fs.readFileSync('./wsdl/media_service.wsdl', 'utf8'),
+        forceSoap12Headers: true
     });
+
     if (server.ptz) {
         server.ptzService = soap.listen(server.server, {
             path: '/onvif/ptz_service', services: server.onvif,
@@ -42,22 +48,15 @@ function startHttpServer(server) {
 }
 
 function enableDebugOutput(server) {
-    server.deviceService.log = function(type, data, req){
+    const logSoapMessage = (type, data) => {
         console.debug(`SERVER: ${data}`);
-        //there is no logger in this context
     };
-    server.mediaService.log = function(type, data, req){
-        console.debug(`SERVER: ${data}`);
-        //there is no logger in this context
-    };
-    if (server.ptzService) server.ptzService.log = function(type, data, req){ console.debug(`SERVER: ${data}`); };
-    // server.deviceService.on('request', (request, methodName) => {
-    //     server.logger.debug(`SERVER: ${server.config.name} - DeviceService: ${methodName}`);
-    // });
 
-    // server.mediaService.on('request', (request, methodName) => {
-    //     server.logger.debug(`SERVER: ${server.config.name} -  MediaService: ${methodName}`);
-    // });
+    server.deviceService.log = logSoapMessage;
+    server.mediaService.log = logSoapMessage;
+
+    if (server.ptzService)
+        server.ptzService.log = logSoapMessage;
 }
 
 module.exports = {
