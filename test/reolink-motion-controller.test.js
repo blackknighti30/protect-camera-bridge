@@ -26,9 +26,8 @@ test('normalizes Reolink motion state responses', () => {
 test('publishes only motion state transitions after initialization', async () => {
     const states = [{ state: 0 }, { state: 0 }, { state: 1 }, { state: 0 }];
     const client = {
-        async sendApiCommand(cmd, param) {
-            assert.equal(cmd, 'GetMdState');
-            assert.deepEqual(param, { channel: 2 });
+        async getMotionState(channel) {
+            assert.equal(channel, 2);
             return states.shift();
         }
     };
@@ -71,7 +70,7 @@ test('prevents overlapping motion polls', async () => {
     let resolveRequest;
     let calls = 0;
     const client = {
-        sendApiCommand() {
+        getMotionState() {
             calls += 1;
             return new Promise(resolve => {
                 resolveRequest = resolve;
@@ -103,7 +102,7 @@ test('start schedules polling and close clears the timer', async () => {
     const controller = new ReolinkMotionController(
         createLogger(),
         {
-            async sendApiCommand() {
+            async getMotionState() {
                 return { state: 0 };
             }
         },

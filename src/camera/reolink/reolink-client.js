@@ -165,6 +165,12 @@ class ReolinkClient {
         return result.value || {};
     }
 
+    async getMotionState(channel = this.config.channel) {
+        return this.sendApiCommand('GetMdState', {
+            channel: Number(channel)
+        });
+    }
+
     async sendPtzCommand(op, speed) {
         await this.sendApiCommand('PtzCtrl', {
             channel: this.config.channel,

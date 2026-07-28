@@ -59,9 +59,7 @@ class ReolinkMotionController {
     }
 
     async readState() {
-        const response = await this.client.sendApiCommand('GetMdState', {
-            channel: this.channel
-        });
+        const response = await this.client.getMotionState(this.channel);
 
         return normalizeMotionState(response);
     }
