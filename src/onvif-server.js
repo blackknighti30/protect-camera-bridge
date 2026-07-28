@@ -108,6 +108,13 @@ module.exports = class OnvifServer {
 
         this.events = createEventManager(this);
 
+        if (
+            this.camera &&
+            typeof this.camera.startEvents === 'function'
+        ) {
+            this.camera.startEvents(event => this.events.publish(event));
+        }
+
         this.onvif = {
             DeviceService: createDeviceService(this),
             EventService: createEventService(this),

@@ -28,6 +28,8 @@ class CameraAdapter {
         return null;
     }
 
+    startEvents() {}
+
     close() {
         return Promise.resolve();
     }
