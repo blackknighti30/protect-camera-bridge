@@ -1,6 +1,7 @@
 'use strict';
 
 const ReolinkTransport = require('./reolink-transport');
+const ReolinkSession = require('./reolink-session');
 const DEFAULTS = Object.freeze({
     port: 80,
     channel: 0,
@@ -10,9 +11,10 @@ const DEFAULTS = Object.freeze({
 /**
  * Shared Reolink HTTP/API client.
  *
- * This class owns transport, authentication, token refresh, and generic CGI
- * commands. Camera capabilities such as PTZ, presets, and events remain in
- * their dedicated controllers.
+ * This class owns high-level Reolink CGI commands. HTTP transport and
+ * authenticated session state are delegated to focused collaborators. Camera
+ * capabilities such as PTZ, presets, and events remain in their dedicated
+ * controllers.
  */
 class ReolinkClient {
     constructor(logger, config) {
@@ -20,9 +22,7 @@ class ReolinkClient {
         this.config = { ...DEFAULTS, ...(config || {}) };
         this.validateConfig();
         this.transport = new ReolinkTransport(this.config);
-
-        this.token = null;
-        this.tokenExpiresAt = 0;
+        this.session = new ReolinkSession(this.transport, this.config);
     }
 
     validateConfig() {
@@ -62,42 +62,13 @@ class ReolinkClient {
 
 
     async login(force = false) {
-        const now = Date.now();
-
-        if (!force && this.token && now < this.tokenExpiresAt - 30000)
-            return this.token;
-
-        const response = await this.request('/cgi-bin/api.cgi?cmd=Login', [{
-            cmd: 'Login',
-            action: 0,
-            param: {
-                User: {
-                    userName: this.config.username,
-                    password: this.config.password
-                }
-            }
-        }]);
-
-        const result = response && response[0];
-
-        if (!result || result.code !== 0 || !result.value || !result.value.Token)
-            throw new Error('Reolink login failed');
-
-        this.token = result.value.Token.name;
-        this.tokenExpiresAt =
-            now + Number(result.value.Token.leaseTime || 3600) * 1000;
-
-        return this.token;
+        return this.session.getToken(force);
     }
 
     isExpiredToken(result) {
-        return Boolean(
-            result &&
-            result.code === 1 &&
-            result.error &&
-            result.error.rspCode === -6
-        );
+        return this.session.isExpiredToken(result);
     }
+
 
     async sendApiCommand(cmd, param) {
         const send = async token => {
@@ -118,7 +89,7 @@ class ReolinkClient {
         let result = response && response[0];
 
         if (this.isExpiredToken(result)) {
-            this.token = null;
+            this.session.invalidate();
             token = await this.login(true);
             response = await send(token);
             result = response && response[0];
