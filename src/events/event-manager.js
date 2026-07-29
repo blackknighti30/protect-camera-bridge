@@ -31,6 +31,7 @@ module.exports = function createEventManager(server, dependencies = {}) {
         ((event) => buildNotification(event, { now }));
 
     const subscriptions = new Map();
+    let currentSubscriptionId = null;
 
     function endpoint() {
         return `http://${server.config.hostname}:${server.config.ports.server}/onvif/events_service`;
@@ -44,14 +45,59 @@ module.exports = function createEventManager(server, dependencies = {}) {
         const currentTime = now();
 
         for (const [id, subscription] of subscriptions) {
-            if (subscription.terminationTime <= currentTime)
+            if (subscription.terminationTime <= currentTime) {
                 subscriptions.delete(id);
+                if (currentSubscriptionId === id)
+                    currentSubscriptionId = null;
+            }
         }
     }
 
-    function get(id) {
+    function resolveSubscriptionId(id) {
         cleanupExpired();
-        return id ? subscriptions.get(String(id)) || null : null;
+
+        if (id && subscriptions.has(String(id))) {
+            currentSubscriptionId = String(id);
+            return currentSubscriptionId;
+        }
+
+        if (
+            currentSubscriptionId &&
+            subscriptions.has(currentSubscriptionId)
+        )
+            return currentSubscriptionId;
+
+        if (subscriptions.size > 0) {
+            currentSubscriptionId =
+                Array.from(subscriptions.keys()).at(-1);
+            return currentSubscriptionId;
+        }
+
+        return null;
+    }
+
+    function get(id) {
+        const resolvedId = resolveSubscriptionId(id);
+        return resolvedId ? subscriptions.get(resolvedId) || null : null;
+    }
+
+    function ensureSubscription() {
+        const existingId = resolveSubscriptionId(null);
+        if (existingId)
+            return existingId;
+
+        const seconds = DEFAULT_SUBSCRIPTION_SECONDS;
+        const id = createId();
+        const terminationTime = expiration(seconds);
+
+        subscriptions.set(id, {
+            id,
+            terminationTime,
+            queue: new EventQueue()
+        });
+        currentSubscriptionId = id;
+
+        return id;
     }
 
     return {
@@ -72,6 +118,7 @@ module.exports = function createEventManager(server, dependencies = {}) {
                 terminationTime,
                 queue: new EventQueue()
             });
+            currentSubscriptionId = id;
 
             return {
                 id,
@@ -83,13 +130,24 @@ module.exports = function createEventManager(server, dependencies = {}) {
 
         pull(id, limit) {
             const subscription = get(id);
-            if (!subscription)
+            if (!subscription) {
+                console.log(
+                    `EVENTS QUEUE: pull without subscription id=${id || 'none'}`
+                );
                 return null;
+            }
+
+            const messages = subscription.queue.pull(limit);
+
+            console.log(
+                `EVENTS QUEUE: pulled ${messages.length} message(s) ` +
+                `from ${subscription.id}`
+            );
 
             return {
                 currentTime: now(),
                 terminationTime: subscription.terminationTime,
-                messages: subscription.queue.pull(limit)
+                messages
             };
         },
 
@@ -109,26 +167,61 @@ module.exports = function createEventManager(server, dependencies = {}) {
         },
 
         unsubscribe(id) {
-            return subscriptions.delete(String(id));
+            if (!id)
+                return false;
+
+            const resolvedId = String(id);
+            const deleted = subscriptions.delete(resolvedId);
+
+            if (currentSubscriptionId === resolvedId)
+                currentSubscriptionId = null;
+
+            return deleted;
         },
 
         publish(event) {
             cleanupExpired();
-            const notification = notificationBuilder(event);
 
-            for (const subscription of subscriptions.values())
+            let notification;
+            try {
+                notification = notificationBuilder(event);
+            } catch (error) {
+                console.error(
+                    `EVENTS QUEUE: notification build failed: ${error.message}`
+                );
+                throw error;
+            }
+
+            let queued = 0;
+            for (const subscription of subscriptions.values()) {
                 subscription.queue.enqueue(notification);
+                queued += 1;
+            }
 
-            return subscriptions.size;
-        },
+            console.log(
+                `EVENTS QUEUE: published event to ${queued} subscription(s) ` +
+                `${JSON.stringify(event)}`
+            );
 
-        subscriptionCount() {
-            cleanupExpired();
-            return subscriptions.size;
+            if (queued > 0)
+                console.log(
+                    `EVENTS QUEUE: notification ${JSON.stringify(notification)}`
+                );
+
+            return queued;
         },
 
         getSubscription(id) {
             return get(id);
+        },
+
+        resolveSubscriptionId,
+
+        ensureSubscription,
+
+        subscriptionCount() {
+            cleanupExpired();
+            return subscriptions.size;
         }
     };
 };

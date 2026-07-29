@@ -1,5 +1,15 @@
 'use strict';
 
+function logEventCall(name, args) {
+    try {
+        console.log(
+            `EVENTS SOAP: ${name} ${JSON.stringify(args || {})}`
+        );
+    } catch (error) {
+        console.log(`EVENTS SOAP: ${name} [unserializable arguments]`);
+    }
+}
+
 function getSubscriptionId(args) {
     if (!args || typeof args !== 'object')
         return null;
@@ -44,12 +54,23 @@ module.exports = function createEventService(server) {
                 }
             }),
 
-            GetEventProperties: () => ({
+            GetEventProperties: (args = {}) => {
+                logEventCall('GetEventProperties', args);
+                return ({
                 TopicNamespaceLocation: [
                     'http://www.onvif.org/onvif/ver10/topics/topicns.xml'
                 ],
                 FixedTopicSet: true,
-                TopicSet: {},
+                TopicSet: {
+                    RuleEngine: {
+                        CellMotionDetector: {
+                            Motion: {
+                                _attributes: {
+                                    'wstop:topic': 'true'
+                                }
+                            }
+                        }
+                    },},
                 TopicExpressionDialect: [
                     'http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet'
                 ],
@@ -59,9 +80,11 @@ module.exports = function createEventService(server) {
                 MessageContentSchemaLocation: [
                     'http://www.onvif.org/onvif/ver10/schema/onvif.xsd'
                 ]
-            }),
+                });
+            },
 
             CreatePullPointSubscription: (args = {}) => {
+                logEventCall('CreatePullPointSubscription', args);
                 const subscription = server.events.subscribe({
                     initialTerminationTime: args.InitialTerminationTime
                 });
@@ -80,8 +103,19 @@ module.exports = function createEventService(server) {
             },
 
             PullMessages: (args = {}) => {
+                logEventCall('PullMessages', args);
+                const requestedId = getSubscriptionId(args);
+                const resolvedId =
+                    server.events.resolveSubscriptionId(requestedId) ||
+                    server.events.ensureSubscription();
+
+                if (!requestedId && resolvedId)
+                    console.log(
+                        `EVENTS SOAP: using current subscription ${resolvedId}`
+                    );
+
                 const result = server.events.pull(
-                    getSubscriptionId(args),
+                    resolvedId,
                     args.MessageLimit
                 );
                 const currentTime = new Date();
@@ -102,8 +136,11 @@ module.exports = function createEventService(server) {
             },
 
             Renew: (args = {}) => {
+                logEventCall('Renew', args);
                 const result = server.events.renew(
-                    getSubscriptionId(args),
+                    server.events.resolveSubscriptionId(
+                        getSubscriptionId(args)
+                    ) || server.events.ensureSubscription(),
                     args.TerminationTime
                 );
 
@@ -114,14 +151,23 @@ module.exports = function createEventService(server) {
             },
 
             Unsubscribe: (args = {}) => {
-                const id = getSubscriptionId(args);
-                if (id)
-                    server.events.unsubscribe(id);
+                logEventCall('Unsubscribe', args);
+                const requestedId = getSubscriptionId(args);
+
+                if (requestedId)
+                    server.events.unsubscribe(requestedId);
+                else
+                    console.log(
+                        'EVENTS SOAP: ignored Unsubscribe without subscription id'
+                    );
 
                 return {};
             },
 
-            SetSynchronizationPoint: () => ({})
+            SetSynchronizationPoint: (args = {}) => {
+                logEventCall('SetSynchronizationPoint', args);
+                return {};
+            }
         }
     };
 };
