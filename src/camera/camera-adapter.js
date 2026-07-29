@@ -28,6 +28,13 @@ class CameraAdapter {
         return null;
     }
 
+    /**
+     * Return a current camera image, or null when snapshots are unsupported.
+     */
+    async getSnapshot() {
+        return null;
+    }
+
     startEvents() {}
 
     close() {

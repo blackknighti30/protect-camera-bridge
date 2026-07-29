@@ -4,17 +4,67 @@ const http = require('http');
 const url = require('url');
 const fs = require('fs');
 
-function handleHttpRequest(request, response) {
+async function handleHttpRequest(request, response, server = null) {
     const action = url.parse(request.url, true).pathname;
 
-    if (action === '/snapshot.png') {
-        const image = fs.readFileSync('./resources/snapshot.png');
-        response.writeHead(200, { 'Content-Type': 'image/png' });
-        response.end(image, 'binary');
-    } else {
+    if (action !== '/snapshot.png') {
         response.writeHead(404, { 'Content-Type': 'text/plain' });
         response.write('404 Not Found\n');
         response.end();
+        return;
+    }
+
+    const camera =
+        server &&
+        server.camera &&
+        typeof server.camera.getSnapshot === 'function'
+            ? server.camera
+            : null;
+
+    if (!camera) {
+        const image = fs.readFileSync('./resources/snapshot.png');
+        response.writeHead(200, { 'Content-Type': 'image/png' });
+        response.end(image, 'binary');
+        return;
+    }
+
+    try {
+        const snapshot = await camera.getSnapshot();
+        const data = Buffer.isBuffer(snapshot)
+            ? snapshot
+            : snapshot && snapshot.data;
+        const contentType =
+            (snapshot && snapshot.contentType) || 'image/jpeg';
+
+        if (!Buffer.isBuffer(data) || data.length === 0)
+            throw new Error('Camera adapter returned an empty snapshot');
+
+        response.writeHead(200, {
+            'Content-Type': contentType,
+            'Content-Length': data.length,
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            Pragma: 'no-cache',
+            Expires: '0'
+        });
+        response.end(data);
+
+        if (server.logger) {
+            server.logger.debug(
+                `SNAPSHOT: served live ${contentType} (${data.length} bytes)`
+            );
+        }
+    } catch (error) {
+        if (server.logger) {
+            server.logger.error(
+                `SNAPSHOT: live capture failed: ${error.message}`
+            );
+        }
+
+        response.writeHead(502, {
+            'Content-Type': 'text/plain',
+            'Cache-Control': 'no-store'
+        });
+        response.end('Snapshot unavailable\n');
     }
 }
 
@@ -60,21 +110,23 @@ function startHttpServer(server) {
             }
         });
 
-        try {
-            return handleHttpRequest(request, response);
-        } catch (error) {
-            server.logger.error(
-                `HTTP: unhandled request exception: ${error?.stack || error}`
-            );
+        Promise.resolve(handleHttpRequest(request, response, server))
+            .catch(error => {
+                server.logger.error(
+                    `HTTP: unhandled request exception: ${error?.stack || error}`
+                );
 
-            if (!response.headersSent) {
-                response.statusCode = 500;
-                response.setHeader('Content-Type', 'text/plain; charset=utf-8');
-            }
+                if (!response.headersSent) {
+                    response.statusCode = 500;
+                    response.setHeader(
+                        'Content-Type',
+                        'text/plain; charset=utf-8'
+                    );
+                }
 
-            if (!response.writableEnded)
-                response.end('Internal Server Error');
-        }
+                if (!response.writableEnded)
+                    response.end('Internal Server Error');
+            });
     });
 
     // Gate listen() immediately: Node marks listening asynchronously, so checking

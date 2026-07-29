@@ -43,6 +43,10 @@ class ReolinkAdapter extends CameraAdapter {
         return this.ptz;
     }
 
+    async getSnapshot() {
+        return this.client.getSnapshot();
+    }
+
     startEvents(publish) {
         this.motion.start(publish);
         this.analytics.start(publish);

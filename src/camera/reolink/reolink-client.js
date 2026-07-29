@@ -252,6 +252,159 @@ class ReolinkClient {
         return result.value || {};
     }
 
+    async getSnapshot(channel = this.config.channel) {
+        const token = await this.login();
+        const query = new URLSearchParams({
+            cmd: 'Snap',
+            channel: String(Number(channel)),
+            rs: String(Date.now()),
+            token
+        });
+
+        return this.requestBinaryWithRedirects({
+            hostname: this.config.host,
+            port: this.config.port,
+            path: `/cgi-bin/api.cgi?${query.toString()}`,
+            method: 'GET',
+            headers: {
+                Accept: 'image/jpeg,image/*;q=0.9,*/*;q=0.1',
+                'Cache-Control': 'no-cache'
+            }
+        });
+    }
+
+    requestBinaryWithRedirects(options, redirectCount = 0) {
+        const maxRedirects = 5;
+
+        return new Promise((resolve, reject) => {
+            const protocol = options.protocol || 'http:';
+            const transport = protocol === 'https:' ? https : http;
+            const requestOptions = {
+                ...options,
+                protocol
+            };
+
+            if (
+                protocol === 'https:' &&
+                requestOptions.rejectUnauthorized === undefined
+            ) {
+                requestOptions.rejectUnauthorized = false;
+            }
+
+            const req = transport.request(requestOptions, res => {
+                const statusCode = res.statusCode || 0;
+                const location = res.headers.location;
+
+                if (
+                    [301, 302, 303, 307, 308].includes(statusCode) &&
+                    location
+                ) {
+                    res.resume();
+
+                    if (redirectCount >= maxRedirects) {
+                        reject(
+                            new Error('Reolink snapshot redirect limit exceeded')
+                        );
+                        return;
+                    }
+
+                    const hostname =
+                        requestOptions.hostname || requestOptions.host;
+                    const port = requestOptions.port
+                        ? `:${requestOptions.port}`
+                        : '';
+                    const currentUrl =
+                        `${protocol}//${hostname}${port}` +
+                        `${requestOptions.path || '/'}`;
+                    const redirectUrl = new URL(location, currentUrl);
+
+                    const redirectedOptions = {
+                        ...requestOptions,
+                        protocol: redirectUrl.protocol,
+                        hostname: redirectUrl.hostname,
+                        host: undefined,
+                        port: redirectUrl.port || (
+                            redirectUrl.protocol === 'https:' ? 443 : 80
+                        ),
+                        path: redirectUrl.pathname.includes('/cgi-bin/api.cgi')
+                            ? `${redirectUrl.pathname}${redirectUrl.search}`
+                            : requestOptions.path,
+                        headers: {
+                            ...requestOptions.headers,
+                            host: redirectUrl.host
+                        }
+                    };
+
+                    this.requestBinaryWithRedirects(
+                        redirectedOptions,
+                        redirectCount + 1
+                    ).then(resolve, reject);
+                    return;
+                }
+
+                const chunks = [];
+                let length = 0;
+                const maximumLength = 20 * 1024 * 1024;
+
+                res.on('data', chunk => {
+                    length += chunk.length;
+
+                    if (length > maximumLength) {
+                        req.destroy(
+                            new Error('Reolink snapshot exceeded 20 MiB')
+                        );
+                        return;
+                    }
+
+                    chunks.push(chunk);
+                });
+
+                res.on('end', () => {
+                    if (statusCode < 200 || statusCode >= 300) {
+                        reject(
+                            new Error(`Reolink snapshot HTTP ${statusCode}`)
+                        );
+                        return;
+                    }
+
+                    const data = Buffer.concat(chunks);
+                    const isJpeg =
+                        data.length >= 4 &&
+                        data[0] === 0xff &&
+                        data[1] === 0xd8 &&
+                        data[data.length - 2] === 0xff &&
+                        data[data.length - 1] === 0xd9;
+
+                    if (!isJpeg) {
+                        const contentType =
+                            res.headers['content-type'] || 'missing';
+
+                        reject(
+                            new Error(
+                                `Reolink snapshot was not JPEG ` +
+                                `(content-type=${contentType}, bytes=${data.length})`
+                            )
+                        );
+                        return;
+                    }
+
+                    resolve({
+                        data,
+                        contentType: 'image/jpeg'
+                    });
+                });
+            });
+
+            req.setTimeout(this.config.timeoutMs, () => {
+                req.destroy(
+                    new Error('Reolink snapshot request timed out')
+                );
+            });
+            req.on('error', reject);
+            req.end();
+        });
+    }
+
     async getMotionState(channel = this.config.channel) {
         return this.sendApiCommand('GetMdState', {
             channel: Number(channel)
