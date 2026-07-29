@@ -2,6 +2,7 @@
 
 const http = require('http');
 
+const https = require('https');
 const DEFAULTS = Object.freeze({
     port: 80,
     channel: 0,
@@ -69,32 +70,118 @@ class ReolinkClient {
             } : {}
         };
 
+        return this.requestWithRedirects(options, payload);
+    }
+
+    requestWithRedirects(options, payload, redirectCount = 0) {
+        const maxRedirects = 5;
+
         return new Promise((resolve, reject) => {
-            const req = http.request(options, res => {
-                let data = '';
+            const protocol = options.protocol || 'http:';
+            const transport = protocol === 'https:' ? https : http;
+            const requestOptions = {
+                ...options,
+                protocol
+            };
+
+            if (
+                protocol === 'https:' &&
+                requestOptions.rejectUnauthorized === undefined
+            ) {
+                requestOptions.rejectUnauthorized = false;
+            }
+
+            const req = transport.request(requestOptions, res => {
+                const statusCode = res.statusCode || 0;
+                const location = res.headers.location;
+
+                if (
+                    [301, 302, 303, 307, 308].includes(statusCode) &&
+                    location
+                ) {
+                    res.resume();
+
+                    if (redirectCount >= maxRedirects)
+                        return reject(new Error('Reolink redirect limit exceeded'));
+
+                    const hostname =
+                        requestOptions.hostname || requestOptions.host;
+                    const port = requestOptions.port
+                        ? `:${requestOptions.port}`
+                        : '';
+                    const currentUrl =
+                        `${protocol}//${hostname}${port}` +
+                        `${requestOptions.path || '/'}`;
+                    const redirectUrl = new URL(location, currentUrl);
+
+                    const redirectedOptions = {
+                        ...requestOptions,
+                        protocol: redirectUrl.protocol,
+                        hostname: redirectUrl.hostname,
+                        host: undefined,
+                        port: redirectUrl.port || (
+                            redirectUrl.protocol === 'https:' ? 443 : 80
+                        ),
+                        // Reolink may redirect CGI requests to / or /login.html only to force HTTPS.
+                        // Keep the original API path or the redirected POST returns HTTP 405.
+                        path: redirectUrl.pathname.includes('/cgi-bin/api.cgi')
+                            ? `${redirectUrl.pathname}${redirectUrl.search}`
+                            : requestOptions.path,
+                        method: requestOptions.method || 'POST',
+                        headers: {
+                            ...requestOptions.headers,
+                            host: redirectUrl.host
+                        }
+                    };
+
+                    return this.requestWithRedirects(
+                        redirectedOptions,
+                        payload,
+                        redirectCount + 1
+                    ).then(resolve, reject);
+                }
+
+                let responseBody = '';
                 res.setEncoding('utf8');
-                res.on('data', chunk => data += chunk);
+
+                res.on('data', chunk => {
+                    responseBody += chunk;
+                });
+
                 res.on('end', () => {
-                    if (res.statusCode < 200 || res.statusCode >= 300)
-                        return reject(new Error(`Reolink HTTP ${res.statusCode}`));
+                    if (statusCode < 200 || statusCode >= 300)
+                        return reject(
+                            new Error(`Reolink HTTP ${statusCode}`)
+                        );
 
                     try {
-                        resolve(JSON.parse(data));
+                        resolve(
+                            responseBody ? JSON.parse(responseBody) : null
+                        );
                     } catch (error) {
-                        reject(new Error(`Invalid Reolink JSON: ${error.message}`));
+                        reject(
+                            new Error(
+                                `Invalid Reolink JSON response: ` +
+                                `${error.message}`
+                            )
+                        );
                     }
                 });
             });
 
-            req.setTimeout(
-                this.config.timeoutMs,
-                () => req.destroy(new Error('Reolink request timed out'))
-            );
+            req.setTimeout(10000, () => {
+                req.destroy(new Error('Reolink request timed out'));
+            });
+
             req.on('error', reject);
-            if (body) req.write(payload);
+
+            if (payload !== undefined && payload !== null)
+                req.write(payload);
+
             req.end();
         });
     }
+
 
     async login(force = false) {
         const now = Date.now();

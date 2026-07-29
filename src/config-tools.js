@@ -5,6 +5,23 @@ const { execSync } = require('child_process');
 const { getIp4FromMac, generateUUIDv4, generateNetworkMac } = require('./net-tools')
 
 
+
+/**
+ * Return the first macvlan interface name unused in the shared host network
+ * namespace. Each bridge container starts its own process-local camera counter
+ * at zero, so that counter cannot safely name host-network interfaces.
+ */
+function getNextAvailableVlanName() {
+    for (let index = 0; index < 4096; index++) {
+        const candidate = `rtsp2onvif_${index}`;
+
+        if (!fs.existsSync(`/sys/class/net/${candidate}`))
+            return candidate;
+    }
+
+    throw new Error('No available rtsp2onvif interface names');
+}
+
 function readConfig(logger, configFile) {
 
     let configData;
@@ -60,7 +77,7 @@ function readAndCheckConfig(logger, configFile) {
         }
 
         if (!getIp4FromMac(logger, onvifConfig.mac)) {
-            const vlanName = onvifConfig.interface || `rtsp2onvif_${proxyCounter}`;
+            const vlanName = onvifConfig.interface || getNextAvailableVlanName();
 
             logger.info(`NET_CONF: ADD - ${vlanName} MAC: ${onvifConfig.mac}`);
             try {

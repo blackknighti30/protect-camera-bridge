@@ -18,13 +18,103 @@ function handleHttpRequest(request, response) {
     }
 }
 
+// Prevent multiple ONVIF server instances from binding the same endpoint.
+// Startup can be reached through more than one initialization path.
+const activeHttpEndpoints = new Map();
+
 function startHttpServer(server) {
+    const endpointKey = `${server.config.hostname}:${server.config.ports.server}`;
+    const existingServer = activeHttpEndpoints.get(endpointKey);
+
+    if (existingServer) {
+        server.logger.warn(
+            `SERVER: ${server.config.name} - duplicate HTTP startup skipped for ${endpointKey}`
+        );
+        return existingServer;
+    }
+
+
     const soap = require('soap');
 
-    server.logger.info(`SERVER: ${server.config.name} - HTTP listening on ${server.config.hostname}:${server.config.ports.server}`);
+    server.server = http.createServer((request, response) => {
+        const remoteAddress = request.socket?.remoteAddress || 'unknown';
+        const remotePort = request.socket?.remotePort || 'unknown';
 
-    server.server = http.createServer(handleHttpRequest);
-    server.server.listen(server.config.ports.server, server.config.hostname);
+        server.logger.debug(
+            `HTTP: ${request.method} ${request.url} from ${remoteAddress}:${remotePort} ` +
+            `content-type=${request.headers['content-type'] || '-'} ` +
+            `soapaction=${request.headers.soapaction || '-'}`
+        );
+
+        response.on('finish', () => {
+            server.logger.debug(
+                `HTTP: ${request.method} ${request.url} completed with ${response.statusCode}`
+            );
+        });
+
+        response.on('close', () => {
+            if (!response.writableEnded) {
+                server.logger.error(
+                    `HTTP: ${request.method} ${request.url} connection closed before response completed`
+                );
+            }
+        });
+
+        try {
+            return handleHttpRequest(request, response);
+        } catch (error) {
+            server.logger.error(
+                `HTTP: unhandled request exception: ${error?.stack || error}`
+            );
+
+            if (!response.headersSent) {
+                response.statusCode = 500;
+                response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            }
+
+            if (!response.writableEnded)
+                response.end('Internal Server Error');
+        }
+    });
+
+    // Gate listen() immediately: Node marks listening asynchronously, so checking
+    // server.listening is not sufficient to prevent two same-tick bind attempts.
+    let listenStarted = false;
+    const originalListen = server.server.listen.bind(server.server);
+
+    server.server.listen = (...args) => {
+        if (listenStarted) {
+            server.logger.warn(
+                `SERVER: ${server.config.name} - duplicate HTTP listen suppressed for ${endpointKey}`
+            );
+            return server.server;
+        }
+
+        listenStarted = true;
+        server.logger.debug(
+            `SERVER: ${server.config.name} - starting HTTP listen for ${endpointKey}`
+        );
+
+        return originalListen(...args);
+    };
+
+    // Claim the endpoint before SOAP initialization so any re-entrant startup
+    // path sees the in-progress server and cannot create a second listener.
+    activeHttpEndpoints.set(endpointKey, server.server);
+
+    server.server.on('clientError' , (error, socket) => {
+        server.logger.error(
+            `HTTP: client parser error from ${socket.remoteAddress || 'unknown'}:` +
+            `${socket.remotePort || 'unknown'}: ${error?.stack || error}`
+        );
+
+        if (socket.writable)
+            socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    });
+
+    server.server.on('error', error => {
+        server.logger.error(`HTTP: server error: ${error?.stack || error}`);
+    });
 
     server.deviceService = soap.listen(server.server, {
         path: '/onvif/device_service',
@@ -53,6 +143,21 @@ function startHttpServer(server) {
             xml: fs.readFileSync('./wsdl/ptz_service.wsdl', 'utf8'), forceSoap12Headers: true
         });
     }
+
+    // All SOAP endpoints are attached; request the one permitted socket bind.
+    server.server.once('listening', () => {
+        server.logger.info(
+            `SERVER: ${server.config.name} - HTTP listening on ${endpointKey}`
+        );
+    });
+
+    server.server.once('close', () => {
+        if (activeHttpEndpoints.get(endpointKey) === server.server)
+            activeHttpEndpoints.delete(endpointKey);
+    });
+
+    server.server.listen(server.config.ports.server, server.config.hostname);
+
 }
 
 function enableDebugOutput(server) {
@@ -66,6 +171,9 @@ function enableDebugOutput(server) {
 
     if (server.ptzService)
         server.ptzService.log = logSoapMessage;
+
+
+
 }
 
 module.exports = {
